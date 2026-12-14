@@ -460,9 +460,10 @@ svg { display: block; flex-shrink: 0; }
 }
 .task-meta {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   flex-wrap: wrap;
   gap: 6px 10px;
+  min-width: 0;
 }
 .task-date,
 .task-prazo {
@@ -470,9 +471,28 @@ svg { display: block; flex-shrink: 0; }
   align-items: center;
   gap: 4px;
   font-weight: 550;
+  white-space: nowrap;
+  line-height: 1.4;
+}
+.task-date svg,
+.task-prazo svg {
+  width: 13px;
+  height: 13px;
 }
 .task-card.overdue .task-date,
 .task-card.overdue .task-prazo { color: var(--danger); font-weight: 700; }
+
+/* Tarefa atrasada: tag "ATRASADA" e data um embaixo do outro (sem sobrepor) */
+.task-card.overdue .task-meta {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: flex-start;
+  gap: 5px;
+}
+.task-card.overdue .task-meta .badge {
+  align-self: flex-start;
+  white-space: nowrap;
+}
 .task-category,
 .categoria {
   display: inline-flex;
