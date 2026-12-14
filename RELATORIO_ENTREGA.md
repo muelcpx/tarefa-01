@@ -125,7 +125,6 @@ Exemplo do ciclo completo (arrastar para “Concluído”):
 - Antes de continuar, **remoção dos marcadores duplicados** e de blocos repetidos, com uma leitura final de conferência.
 - Declaração das variáveis que faltavam (`--shadow-*` claras e escuras) e validação do backend com um **teste ponta a ponta real** (POST → GET → PUT do drag → DELETE + HTTP 200 nos arquivos estáticos).
 - Arquivos auxiliares de geração (`write_html.js`, `write_html2.js`) e o script de teste (`teste-kanban.ps1`) foram **apagados** ao final, deixando a raiz do projeto limpa.
-/*__EID2__*/
 
 ### 4.4 Contrato do `PUT` (objeto completo) ao arrastar
 

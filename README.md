@@ -178,7 +178,6 @@ curl -X POST http://localhost:3000/api/tarefas \
 
 - `prioridade`: `baixa` · `media` · `alta` · `urgente`
 - `status`: `a_fazer` · `em_desenvolvimento` · `em_revisao` · `concluido`
-/*__RID2__*/
 ## Banco de dados
 
 Tabela única `tarefas`, criada automaticamente (`CREATE TABLE IF NOT EXISTS`) ao subir o servidor:
