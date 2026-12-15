@@ -44,7 +44,7 @@
         <span class="brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></span>
         <span class="sidebar-title">Kanban Tasks</span>
       </div>
-      <nav class="sidebar-nav" aria-label="Principal">
+      <nav class="sidebar-nav" id="navNormal" aria-label="Principal">
         <button type="button" class="nav-item active" data-nav="board">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
           <span>Quadro Kanban</span>
@@ -54,7 +54,32 @@
           <span>Configurações</span>
         </button>
       </nav>
+
+      <nav class="sidebar-nav admin-nav-main" id="navAdmin" aria-label="Painel Admin" style="display:none;" role="tablist">
+        <button type="button" class="nav-item admin-tab-btn active" role="tab" data-admin-tab="dashboard" aria-selected="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
+          <span>Dashboard Geral</span>
+        </button>
+        <button type="button" class="nav-item admin-tab-btn" role="tab" data-admin-tab="usuarios" aria-selected="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          <span>Usuários Ativos</span>
+        </button>
+        <button type="button" class="nav-item admin-tab-btn" role="tab" data-admin-tab="ao-vivo" aria-selected="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+          <span>Atividade ao Vivo</span>
+        </button>
+        <button type="button" class="nav-item admin-tab-btn" role="tab" data-admin-tab="ultimas-acoes" aria-selected="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+          <span>Últimas Ações</span>
+        </button>
+        <button type="button" class="nav-item admin-tab-btn" role="tab" data-admin-tab="bugs" aria-selected="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 2v4M16 2v4M3 8h18v13a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8z"/><path d="M3 13h18"/></svg>
+          <span>Bugs &amp; Erros</span>
+        </button>
+      </nav>
+
       <div class="sidebar-footer">
+        <button type="button" class="btn btn-secondary sidebar-back-admin" id="btnVoltarKanban" style="display:none;">← Voltar para o Kanban</button>
         <div class="sidebar-user">
           <span class="avatar user-initial">?</span>
           <span class="user-meta"><strong class="user-name-text"></strong><small class="user-role-text"></small></span>
@@ -152,38 +177,7 @@
       </section>
 
       <section class="view admin-view" id="adminView" style="display:none;">
-        <div class="admin-layout">
-          <aside class="admin-sidebar" aria-label="Menu do Painel Admin">
-            <button type="button" class="btn btn-secondary admin-back" id="btnVoltarKanban">← Voltar ao Kanban</button>
-            <nav class="admin-nav" role="tablist" aria-label="Abas do Painel Admin">
-              <button type="button" class="admin-tab-btn active" role="tab" data-admin-tab="dashboard" aria-selected="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
-                <span>Dashboard Geral</span>
-              </button>
-              <button type="button" class="admin-tab-btn" role="tab" data-admin-tab="usuarios" aria-selected="false">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-                <span>Usuários Ativos</span>
-              </button>
-              <button type="button" class="admin-tab-btn" role="tab" data-admin-tab="ao-vivo" aria-selected="false">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-                <span>Atividade ao Vivo</span>
-                <span class="admin-soon">Em breve</span>
-              </button>
-              <button type="button" class="admin-tab-btn" role="tab" data-admin-tab="ultimas-acoes" aria-selected="false">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-                <span>Últimas Ações</span>
-                <span class="admin-soon">Em breve</span>
-              </button>
-              <button type="button" class="admin-tab-btn" role="tab" data-admin-tab="bugs" aria-selected="false">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 2v4M16 2v4M3 8h18v13a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8z"/><path d="M3 13h18"/></svg>
-                <span>Bugs &amp; Erros</span>
-                <span class="admin-soon">Em breve</span>
-              </button>
-            </nav>
-            <button type="button" class="btn btn-secondary admin-back-config" id="btnVoltarConfig">← Voltar para Configurações</button>
-          </aside>
-
-          <div class="admin-content">
+        <div class="admin-content">
             <div class="admin-error" id="adminError" style="display:none;" role="alert"></div>
 
             <section class="admin-tab-panel" data-admin-panel="dashboard">
@@ -229,13 +223,67 @@
               </div>
             </section>
             <section class="admin-tab-panel" data-admin-panel="ao-vivo" style="display:none;">
-              <div class="admin-placeholder"><h3>Atividade ao Vivo</h3><span class="admin-soon-big">Em breve</span><p>Monitoramento em tempo real dos usuários conectados será ativado na próxima etapa.</p></div>
+              <div class="admin-live-head">
+                <div>
+                  <h3>Usuários conectados agora</h3>
+                  <p class="admin-table-sub" id="liveAtualizadoEm">Atualizando a cada 5 segundos…</p>
+                </div>
+                <div class="admin-live-actions">
+                  <button type="button" class="btn btn-secondary btn-sm" id="btnAtualizarAoVivo" title="Recarregar atividade ao vivo agora">↻ Atualizar</button>
+                  <span class="live-dot" aria-hidden="true"></span>
+                </div>
+              </div>
+              <div class="admin-table-card">
+                <div class="table-wrap">
+                  <table class="admin-table">
+                    <thead><tr><th>Nome</th><th>E-mail</th><th>Aba Atual</th><th>Última atividade</th><th>Req/min</th></tr></thead>
+                    <tbody id="tabelaAoVivoUsuarios"></tbody>
+                  </table>
+                </div>
+              </div>
+              <div class="live-console-card">
+                <div class="live-console-head">
+                  <strong>Console ao vivo</strong>
+                  <span id="liveConsoleContador">—</span>
+                </div>
+                <div class="live-console" id="consoleAoVivo" aria-live="polite"></div>
+              </div>
             </section>
             <section class="admin-tab-panel" data-admin-panel="ultimas-acoes" style="display:none;">
-              <div class="admin-placeholder"><h3>Últimas Ações</h3><span class="admin-soon-big">Em breve</span><p>O histórico de ações auditadas será exibido na próxima etapa.</p></div>
+              <div class="admin-filters-row">
+                <div class="admin-filter admin-filter-busca">
+                  <label for="filtroAcoesBusca">Buscar por usuário (nome ou e-mail)</label>
+                  <input type="search" id="filtroAcoesBusca" placeholder="Ex: Samuel, admin@sistema.com…">
+                </div>
+                <div class="admin-filter">
+                  <label for="filtroAcoesPeriodo">Período</label>
+                  <select id="filtroAcoesPeriodo">
+                    <option value="dia">Dia</option>
+                    <option value="semana" selected>Semana</option>
+                    <option value="mes">Mês</option>
+                  </select>
+                </div>
+                <button type="button" class="btn btn-secondary" id="btnAtualizarAcoes" title="Recarregar últimas ações agora">↻ Atualizar</button>
+                <button type="button" class="btn btn-secondary" id="btnLimparFiltrosAcoes">Limpar filtros</button>
+              </div>
+              <p class="admin-table-sub" id="contadorAcoes"></p>
+              <div class="acoes-groups" id="listaUltimasAcoes"></div>
             </section>
             <section class="admin-tab-panel" data-admin-panel="bugs" style="display:none;">
-              <div class="admin-placeholder"><h3>Bugs &amp; Erros</h3><span class="admin-soon-big">Em breve</span><p>Os registros de erro do sistema serão exibidos na próxima etapa.</p></div>
+              <div class="admin-table-card">
+                <div class="admin-table-head">
+                  <div>
+                    <h3>Bugs &amp; Erros do Sistema</h3>
+                    <p class="admin-table-sub" id="contadorBugs"></p>
+                  </div>
+                </div>
+                <div class="table-wrap">
+                  <table class="admin-table">
+                    <thead><tr><th>Data/Hora</th><th>Tipo / Severidade</th><th>Usuário / E-mail</th><th>Motivo detalhado</th></tr></thead>
+                    <tbody id="tabelaBugs"></tbody>
+                  </table>
+                </div>
+              </div>
             </section>
           </div>
         </div>

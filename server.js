@@ -11,8 +11,15 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 
 // Middleware
+app.disable('x-powered-by');
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  next();
+});
 app.use(express.json());
-app.use(express.static('public'));
+app.use(express.static(path.join(__dirname, 'public')));
 
 // Configuração de logs de erro
 const logsDir = path.join(__dirname, 'logs');
@@ -915,6 +922,11 @@ app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', timestamp: new Date().toISOString() });
 });
 
+// Rotas /api desconhecidas retornam JSON 404 (nunca o HTML do SPA)
+app.use('/api', (req, res) => {
+  res.status(404).json({ erro: 'Rota não encontrada' });
+});
+
 // Rota catch-all para servir o index.html (SPA fallback)
 app.get('*', (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
@@ -927,14 +939,27 @@ async function iniciarServidor() {
   console.log('Conectado ao banco de dados PostgreSQL');
   await inicializarBanco();
   await seedAdminInicial();
-  app.listen(PORT, () => {
+  const server = app.listen(PORT, () => {
     console.log(`Servidor rodando na porta ${PORT}`);
     console.log(`API disponível em http://localhost:${PORT}/api`);
     console.log(`Health check: http://localhost:${PORT}/api/health`);
   });
+  server.on('error', (err) => {
+    if (err.code === 'EADDRINUSE') {
+      console.error(`Porta ${PORT} já está em uso. Defina outra PORT no .env ou feche o outro processo.`);
+    } else {
+      console.error('Erro ao iniciar o servidor:', err.message);
+    }
+    process.exit(1);
+  });
+  return server;
 }
 
-iniciarServidor().catch((error) => {
-  logError('Erro ao iniciar o servidor/banco de dados:', error);
-  process.exit(1);
-});
+if (require.main === module) {
+  iniciarServidor().catch((error) => {
+    logError('Erro ao iniciar o servidor/banco de dados:', error);
+    process.exit(1);
+  });
+}
+
+module.exports = { app, pool, iniciarServidor, inicializarBanco };

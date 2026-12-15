@@ -1,11 +1,13 @@
 # Dependências
 node_modules/
 
-# Banco de dados
-database.sqlite
-*.sqlite
+# Banco de dados (local legado e dumps — nunca versionar)
 *.db
+*.sqlite
+*.sqlite3
+*.db-journal
 *.sql
+database.sqlite
 
 # Variáveis de ambiente
 .env

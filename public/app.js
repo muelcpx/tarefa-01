@@ -41,6 +41,13 @@ var carregamentoSeq = 0;
 var encerrandoSessao = false;
 var bloqueandoAdmin = false;
 var adminNosRemovidos = null;
+var presencaTimer = null;
+var abaAtualPresenca = 'Quadro Kanban';
+var aoVivoTimer = null;
+var aoVivoCarregando = false;
+var ultimasAcoesCarregando = false;
+var bugsCarregando = false;
+var filtroAcoesDebounce = null;
 
 function $(seletor, raiz) { return (raiz || document).querySelector(seletor); }
 
@@ -142,6 +149,38 @@ function exibirTela(nome) {
   });
   var titulo = $('#pageTitle');
   if (titulo) titulo.textContent = nome === 'config' ? 'Configurações' : nome === 'admin' ? 'Painel Admin' : 'Quadro Kanban';
+  aplicarModoSidebar(nome === 'admin');
+  sincronizarHeartbeatAoVivo(nome);
+  if (nome !== 'auth') {
+    var rotulo = nome === 'board' ? 'Quadro Kanban' : nome === 'config' ? 'Configurações' : 'Painel Admin';
+    enviarPresenca(rotulo);
+  }
+}
+
+function aplicarModoSidebar(modoAdmin) {
+  var navNormal = $('#navNormal');
+  var navAdmin = $('#navAdmin');
+  var btnVoltar = $('#btnVoltarKanban');
+  if (!navNormal || !navAdmin) return;
+  var permitido = !!modoAdmin && esPapelAdminConfirmado();
+  navNormal.style.display = permitido ? 'none' : '';
+  navAdmin.style.display = permitido ? '' : 'none';
+  if (btnVoltar) btnVoltar.style.display = permitido ? '' : 'none';
+}
+
+function enviarPresenca(abaAtual) {
+  if (abaAtual) abaAtualPresenca = abaAtual;
+  if (!getToken() || !usuarioAtual) return;
+  apiRequest('/api/presenca', { method: 'POST', body: { aba_atual: abaAtualPresenca }, semEncerrarSessao: true }).catch(function () { /* heartbeat silencioso */ });
+}
+
+function iniciarHeartbeatPresenca() {
+  if (presencaTimer) return;
+  presencaTimer = setInterval(function () { enviarPresenca(); }, 15000);
+}
+
+function pararHeartbeatPresenca() {
+  if (presencaTimer) { clearInterval(presencaTimer); presencaTimer = null; }
 }
 
 // Qualquer 403 em rota administrativa (ou tentativa forcada) expulsa para o Kanban
@@ -153,6 +192,8 @@ function bloquearAcessoAdmin(mensagem) {
   adminResumo = null;
   adminFiltroUsuario = '';
   if (typeof removerNosAdminDoDom === 'function') removerNosAdminDoDom();
+  if (typeof pararAoVivo === 'function') pararAoVivo();
+  aplicarModoSidebar(false);
   bloqueandoAdmin = false;
   exibirTela('board');
   mostrarToast(mensagem || 'Acesso negado. Apenas administradores.', 'error');
@@ -164,6 +205,8 @@ function encerrarSessao(mensagem) {
   usuarioAtual = null;
   tarefas = [];
   todasTarefas = [];
+  pararHeartbeatPresenca();
+  pararAoVivo();
   limparSessao();
   exibirTela('auth');
   encerrandoSessao = false;
@@ -349,10 +392,12 @@ async function validarSessaoInicial() {
 
 async function iniciarAreaLogada() {
   atualizarCabecalhoUsuario();
+  aplicarModoSidebar(false);
   exibirTela('board');
   montarColunas();
   montarBarraFiltros();
   aplicarAcoesCards();
+  iniciarHeartbeatPresenca();
   await carregarTarefas(true);
 }
 
@@ -407,9 +452,7 @@ function mostrarToast(mensagem, tipo) {
   setTimeout(function () { if (toast.parentNode) toast.parentNode.removeChild(toast); }, 2900);
 }
 
-function mensagemDeErro(resposta, padrao) {
-  return padrao;
-}
+
 
 /* ---------- Estrutura do quadro (criada pelo app.js) ---------- */
 function montarColunas() {
@@ -941,9 +984,7 @@ function abrirConfiguracoes() {
   exibirTela('config');
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
-function voltarConfiguracoes() {
-  exibirTela('config');
-}
+
 
 async function salvarConta(evento) {
   evento.preventDefault();
@@ -1035,6 +1076,16 @@ async function abrirAdmin() {
   await carregarAdmin();
 }
 
+var ADMIN_TITULOS = {
+  dashboard: 'Dashboard Geral', usuarios: 'Usuários Ativos',
+  'ao-vivo': 'Atividade ao Vivo', 'ultimas-acoes': 'Últimas Ações', bugs: 'Bugs & Erros'
+};
+var ADMIN_ROTULOS_ABA = {
+  dashboard: 'Painel Admin · Dashboard Geral', usuarios: 'Painel Admin · Usuários Ativos',
+  'ao-vivo': 'Painel Admin · Atividade ao Vivo', 'ultimas-acoes': 'Painel Admin · Últimas Ações',
+  bugs: 'Painel Admin · Bugs & Erros'
+};
+
 function aplicarAbaAdmin(aba) {
   adminAbaAtiva = ADMIN_ABAS.indexOf(aba) > -1 ? aba : 'dashboard';
   document.querySelectorAll('.admin-tab-btn').forEach(function (btn) {
@@ -1048,11 +1099,263 @@ function aplicarAbaAdmin(aba) {
     painel.style.display = alvo === adminAbaAtiva ? '' : 'none';
   });
   var titulo = $('#pageTitle');
-  if (titulo) titulo.textContent = adminAbaAtiva === 'usuarios' ? 'Usuários Ativos' : adminAbaAtiva === 'dashboard' ? 'Dashboard Geral' : 'Painel Admin';
+  if (titulo) titulo.textContent = ADMIN_TITULOS[adminAbaAtiva] || 'Painel Admin';
   window.scrollTo({ top: 0, behavior: 'smooth' });
+  enviarPresenca(ADMIN_ROTULOS_ABA[adminAbaAtiva] || 'Painel Admin');
+  if (adminAbaAtiva === 'ao-vivo') {
+    iniciarAoVivo();
+    carregarAoVivo();
+  } else {
+    pararAoVivo();
+  }
+  if (adminAbaAtiva === 'ultimas-acoes') carregarUltimasAcoes();
+  if (adminAbaAtiva === 'bugs') carregarBugs();
   if ((adminAbaAtiva === 'dashboard' || adminAbaAtiva === 'usuarios') && esPapelAdminConfirmado()) {
     carregarAdmin();
   }
+}
+
+function parseDataLog(valor) {
+  if (!valor) return null;
+  var d = new Date(valor);
+  return isNaN(d.getTime()) ? null : d;
+}
+function horaLog(valor) {
+  var d = parseDataLog(valor);
+  if (!d) return '--:--';
+  return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+}
+function horaCompletaLog(valor) {
+  var d = parseDataLog(valor);
+  if (!d) return '—';
+  return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0') + ':' + String(d.getSeconds()).padStart(2, '0');
+}
+function dataHoraLog(valor) {
+  var d = parseDataLog(valor);
+  if (!d) return '—';
+  var dia = String(d.getDate()).padStart(2, '0');
+  var mes = String(d.getMonth() + 1).padStart(2, '0');
+  return dia + '/' + mes + '/' + d.getFullYear() + ' ' + horaCompletaLog(valor);
+}
+function diaLog(valor) {
+  var d = parseDataLog(valor);
+  if (!d) return 'Sem data';
+  var hoje = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  var base = new Date();
+  base.setHours(0, 0, 0, 0);
+  var diffDias = Math.round((hoje - base) / 86400000);
+  var dia = String(d.getDate()).padStart(2, '0') + '/' + String(d.getMonth() + 1).padStart(2, '0') + '/' + d.getFullYear();
+  if (diffDias === 0) return 'Hoje · ' + dia;
+  if (diffDias === -1) return 'Ontem · ' + dia;
+  return dia;
+}
+function tempoDesdeTexto(segundos) {
+  if (segundos === null || segundos === undefined) return '—';
+  var s = Math.max(0, Number(segundos) || 0);
+  if (s < 5) return 'agora';
+  if (s < 60) return s + 's atrás';
+  var m = Math.floor(s / 60);
+  if (m < 60) return m + 'm atrás';
+  var h = Math.floor(m / 60);
+  if (h < 24) return h + 'h atrás';
+  return Math.floor(h / 24) + 'd atrás';
+}
+function parseDetalhesLog(log) {
+  if (!log || !log.detalhes) return {};
+  if (typeof log.detalhes === 'object') return log.detalhes;
+  try { return JSON.parse(log.detalhes) || {}; } catch (e) { return {}; }
+}
+function iconeAcaoLog(log) {
+  var d = String((log && log.descricao) || '').toLowerCase();
+  if (d.indexOf('moveu') > -1) return { rotulo: 'Mover', cls: 'acao-mover' };
+  if (d.indexOf('exclui') > -1 || d.indexOf('excluiu') > -1) return { rotulo: 'Excluir', cls: 'acao-excluir' };
+  if (d.indexOf('editou') > -1 || d.indexOf('atualizou') > -1) return { rotulo: 'Editar', cls: 'acao-editar' };
+  if (d.indexOf('criou') > -1 || d.indexOf('fez login') > -1) return { rotulo: 'Criar', cls: 'acao-criar' };
+  if (d.indexOf('ativou') > -1 || d.indexOf('desativou') > -1 || d.indexOf('alterou o papel') > -1) return { rotulo: 'Admin', cls: 'acao-admin' };
+  if (log && log.tipo === 'erro') return { rotulo: 'Erro', cls: 'acao-erro' };
+  return { rotulo: 'Ação', cls: 'acao-geral' };
+}
+function sincronizarHeartbeatAoVivo(tela) {
+  if (tela !== 'admin' || adminAbaAtiva !== 'ao-vivo') pararAoVivo();
+}
+
+function formatarLinhaConsole(log) {
+  var hora = horaCompletaLog(log.criado_em);
+  var nome = log.usuario_nome || log.usuario_email || 'Sistema';
+  var detalhe = parseDetalhesLog(log);
+  var tarefa = detalhe.tarefa || detalhe;
+  var extra = '';
+  if (tarefa && tarefa.prioridade) extra += ' — Prioridade: ' + (PRIORIDADE_LABELS[tarefa.prioridade] || tarefa.prioridade);
+  if (tarefa && tarefa.prazo) extra += ' | Prazo: ' + formatarData(tarefa.prazo);
+  if (detalhe.rota) extra += ' | ' + detalhe.rota;
+  var tipoCls = log.tipo === 'erro' ? 'log-erro' : 'log-acao';
+  return '<div class="live-console-line"><span class="log-hora ' + tipoCls + '">[' + hora + ']</span> <strong>' +
+    escapeHTML(nome) + '</strong> — ' + escapeHTML(log.descricao || '') + escapeHTML(extra) + '</div>';
+}
+
+async function carregarAoVivo() {
+  if (aoVivoCarregando || !esPapelAdminConfirmado()) return;
+  aoVivoCarregando = true;
+  try {
+    var resultado = await apiRequest('/api/admin/ao-vivo');
+    if (!resultado.ok) throw new Error((resultado.body && resultado.body.erro) || 'Erro ao carregar ao vivo.');
+    var usuarios = Array.isArray(resultado.body.usuarios) ? resultado.body.usuarios : [];
+    var logs = Array.isArray(resultado.body.logs_recentes) ? resultado.body.logs_recentes : [];
+    var tbody = $('#tabelaAoVivoUsuarios');
+    if (tbody) {
+      tbody.innerHTML = '';
+      usuarios.forEach(function (u) {
+        var tr = document.createElement('tr');
+        tr.innerHTML =
+          '<td><div class="admin-user-cell"><span class="avatar avatar-sm">' + escapeHTML(inicialUsuario(u.nome)) + '</span><strong>' + escapeHTML(u.nome || '') + '</strong></div></td>' +
+          '<td>' + escapeHTML(u.email || '') + '</td>' +
+          '<td>' + escapeHTML(u.aba_atual || '—') + '</td>' +
+          '<td>' + escapeHTML(tempoDesdeTexto(u.segundos_desde_ultima_atividade)) + '</td>' +
+          '<td>' + escapeHTML(String(u.req_por_minuto || 0)) + ' req/min</td>';
+        tbody.appendChild(tr);
+      });
+      if (!usuarios.length) tbody.innerHTML = '<tr><td colspan="5" class="admin-empty">Nenhum usuário encontrado.</td></tr>';
+    }
+    var consoleEl = $('#consoleAoVivo');
+    if (consoleEl) {
+      consoleEl.innerHTML = logs.length ? logs.map(formatarLinhaConsole).join('') : '<div class="live-console-line log-vazio">Nenhum evento recente.</div>';
+      consoleEl.scrollTop = 0;
+    }
+    var contador = $('#liveConsoleContador');
+    if (contador) contador.textContent = logs.length + ' evento(s)';
+    var atualizado = $('#liveAtualizadoEm');
+    if (atualizado) atualizado.textContent = 'Atualizado às ' + horaCompletaLog(new Date().toISOString()) + ' · a cada 5 segundos';
+  } catch (erro) {
+    if (erro.status === 401 || erro.status === 403) return;
+    console.error(erro);
+  } finally {
+    aoVivoCarregando = false;
+  }
+}
+
+function iniciarAoVivo() {
+  if (aoVivoTimer) return;
+  aoVivoTimer = setInterval(function () { carregarAoVivo(); }, 5000);
+}
+
+function pararAoVivo() {
+  if (aoVivoTimer) { clearInterval(aoVivoTimer); aoVivoTimer = null; }
+}
+
+async function carregarUltimasAcoes() {
+  if (ultimasAcoesCarregando || !esPapelAdminConfirmado()) return;
+  ultimasAcoesCarregando = true;
+  try {
+    var buscaEl = $('#filtroAcoesBusca');
+    var periodoEl = $('#filtroAcoesPeriodo');
+    var busca = buscaEl ? buscaEl.value.trim() : '';
+    var periodo = periodoEl && periodoEl.value ? periodoEl.value : 'semana';
+    var partes = ['periodo=' + encodeURIComponent(periodo)];
+    if (busca) partes.push('busca=' + encodeURIComponent(busca));
+    var resultado = await apiRequest('/api/admin/ultimas-acoes?' + partes.join('&'));
+    if (!resultado.ok) throw new Error((resultado.body && resultado.body.erro) || 'Erro ao carregar últimas ações.');
+    renderizarUltimasAcoes(Array.isArray(resultado.body) ? resultado.body : []);
+  } catch (erro) {
+    if (erro.status === 401 || erro.status === 403) return;
+    console.error(erro);
+    var listaEl = $('#listaUltimasAcoes');
+    if (listaEl) listaEl.innerHTML = '<div class="admin-empty">Não foi possível carregar as últimas ações.</div>';
+  } finally {
+    ultimasAcoesCarregando = false;
+  }
+}
+
+function renderizarUltimasAcoes(logs) {
+  var container = $('#listaUltimasAcoes');
+  if (!container) return;
+  var grupos = {};
+  var ordem = [];
+  logs.forEach(function (log) {
+    var chave = String(log.usuario_id || log.usuario_email || log.usuario_nome || 'sistema');
+    if (!grupos[chave]) {
+      grupos[chave] = { nome: log.usuario_nome || 'Sistema', email: log.usuario_email || '', dias: {}, ordemDias: [], total: 0 };
+      ordem.push(chave);
+    }
+    var dia = diaLog(log.criado_em);
+    if (!grupos[chave].dias[dia]) {
+      grupos[chave].dias[dia] = [];
+      grupos[chave].ordemDias.push(dia);
+    }
+    grupos[chave].dias[dia].push(log);
+    grupos[chave].total++;
+  });
+  container.innerHTML = '';
+  ordem.forEach(function (chave) {
+    var grupo = grupos[chave];
+    var card = document.createElement('div');
+    card.className = 'acao-user-card';
+    var html = '<div class="acao-user-head"><span class="avatar avatar-sm">' + escapeHTML(inicialUsuario(grupo.nome)) + '</span>' +
+      '<span><strong>' + escapeHTML(grupo.nome) + '</strong>' + (grupo.email ? '<br><small>' + escapeHTML(grupo.email) + '</small>' : '') + '</span>' +
+      '<span class="acao-user-total">' + grupo.total + ' ação(ões)</span></div>';
+    grupo.ordemDias.forEach(function (dia) {
+      html += '<div class="acao-day-label">' + escapeHTML(dia) + '</div>';
+      grupo.dias[dia].forEach(function (log) {
+        var icone = iconeAcaoLog(log);
+        html += '<div class="acao-item"><span class="acao-hora">' + escapeHTML(horaLog(log.criado_em)) + '</span>' +
+          '<span class="acao-dot ' + icone.cls + '" title="' + escapeHTML(icone.rotulo) + '"></span>' +
+          '<span class="acao-descricao">' + escapeHTML(log.descricao || '') + '</span></div>';
+      });
+    });
+    card.innerHTML = html;
+    container.appendChild(card);
+  });
+  if (!logs.length) container.innerHTML = '<div class="admin-empty">Nenhuma ação encontrada para os filtros selecionados.</div>';
+  var contador = $('#contadorAcoes');
+  if (contador) contador.textContent = logs.length + ' ação(ões) encontrada(s)';
+}
+
+function severidadeBug(log) {
+  var d = String((log && log.descricao) || '');
+  if (/500|interno/i.test(d)) return { rotulo: 'Crítico', cls: 'sev-critico' };
+  if (/\(403\)|desativad|negado/i.test(d)) return { rotulo: 'Alto', cls: 'sev-alto' };
+  if (/\(409\)|duplicad/i.test(d)) return { rotulo: 'Médio', cls: 'sev-medio' };
+  return { rotulo: 'Baixo', cls: 'sev-baixo' };
+}
+
+async function carregarBugs() {
+  if (bugsCarregando || !esPapelAdminConfirmado()) return;
+  bugsCarregando = true;
+  try {
+    var resultado = await apiRequest('/api/admin/bugs');
+    if (!resultado.ok) throw new Error((resultado.body && resultado.body.erro) || 'Erro ao carregar bugs.');
+    renderizarBugs(Array.isArray(resultado.body) ? resultado.body : []);
+  } catch (erro) {
+    if (erro.status === 401 || erro.status === 403) return;
+    console.error(erro);
+    var tbody = $('#tabelaBugs');
+    if (tbody) tbody.innerHTML = '<tr><td colspan="4" class="admin-empty">Não foi possível carregar os erros.</td></tr>';
+  } finally {
+    bugsCarregando = false;
+  }
+}
+
+function renderizarBugs(logs) {
+  var tbody = $('#tabelaBugs');
+  if (!tbody) return;
+  tbody.innerHTML = '';
+  logs.forEach(function (log) {
+    var sev = severidadeBug(log);
+    var detalhe = parseDetalhesLog(log);
+    var usuarioTxt = log.usuario_nome || log.usuario_email || '—';
+    if (log.usuario_email && log.usuario_nome) usuarioTxt += ' (' + log.usuario_email + ')';
+    var motivo = log.descricao || '';
+    if (detalhe.rota) motivo += ' · ' + detalhe.rota;
+    var tr = document.createElement('tr');
+    tr.innerHTML =
+      '<td>' + escapeHTML(dataHoraLog(log.criado_em)) + '</td>' +
+      '<td><span class="status-pill ' + sev.cls + '">' + escapeHTML(sev.rotulo) + '</span></td>' +
+      '<td>' + escapeHTML(usuarioTxt) + '</td>' +
+      '<td>' + escapeHTML(motivo) + '</td>';
+    tbody.appendChild(tr);
+  });
+  if (!logs.length) tbody.innerHTML = '<tr><td colspan="4" class="admin-empty">Nenhum erro registrado.</td></tr>';
+  var contador = $('#contadorBugs');
+  if (contador) contador.textContent = logs.length + ' registro(s) de erro';
 }
 
 async function carregarAdmin() {
@@ -1190,6 +1493,8 @@ function renderizarUsuariosAdmin() {
 }
 
 function voltarAoKanban() {
+  pararAoVivo();
+  aplicarModoSidebar(false);
   exibirTela('board');
 }
 
@@ -1231,27 +1536,7 @@ function aplicarTema(tema) {
   try { localStorage.setItem('kanban-tema', tema); } catch (e) { /* armazenamento indisponível */ }
 }
 
-function inicializarTema() {
-  var salvo = '';
-  try { salvo = localStorage.getItem('kanban-tema') || ''; } catch (e) { salvo = ''; }
-  var inicial = salvo || (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
-  aplicarTema(inicial);
-  var botao = $('#themeToggle');
-  if (botao) {
-    botao.setAttribute('role', 'button');
-    botao.setAttribute('tabindex', '0');
-    botao.addEventListener('click', function () {
-      var atual = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
-      aplicarTema(atual === 'dark' ? 'light' : 'dark');
-    });
-    botao.addEventListener('keydown', function (evento) {
-      if (evento.key === 'Enter' || evento.key === ' ') {
-        evento.preventDefault();
-        this.click();
-      }
-    });
-  }
-}
+
 
 /* ---------- Inicialização ---------- */
 async function init() {
@@ -1303,8 +1588,6 @@ async function init() {
   if (btnLogout) btnLogout.addEventListener('click', sairDaConta);
   var btnAbrirAdmin = $('#btnAbrirAdmin');
   if (btnAbrirAdmin) btnAbrirAdmin.addEventListener('click', abrirAdmin);
-  var btnVoltar = $('#btnVoltarConfig');
-  if (btnVoltar) btnVoltar.addEventListener('click', voltarConfiguracoes);
   var btnVoltarKanban = $('#btnVoltarKanban');
   if (btnVoltarKanban) btnVoltarKanban.addEventListener('click', voltarAoKanban);
   document.querySelectorAll('.admin-tab-btn').forEach(function (btn) {
@@ -1317,6 +1600,31 @@ async function init() {
       renderizarTarefasAdmin();
     });
   }
+  var filtroAcoesBusca = $('#filtroAcoesBusca');
+  if (filtroAcoesBusca) {
+    filtroAcoesBusca.addEventListener('input', function () {
+      if (filtroAcoesDebounce) clearTimeout(filtroAcoesDebounce);
+      filtroAcoesDebounce = setTimeout(function () { carregarUltimasAcoes(); }, 350);
+    });
+  }
+  var filtroAcoesPeriodo = $('#filtroAcoesPeriodo');
+  if (filtroAcoesPeriodo) {
+    filtroAcoesPeriodo.addEventListener('change', function () { carregarUltimasAcoes(); });
+  }
+  var btnLimparAcoes = $('#btnLimparFiltrosAcoes');
+  if (btnLimparAcoes) {
+    btnLimparAcoes.addEventListener('click', function () {
+      var b = $('#filtroAcoesBusca');
+      var p = $('#filtroAcoesPeriodo');
+      if (b) b.value = '';
+      if (p) p.value = 'semana';
+      carregarUltimasAcoes();
+    });
+  }
+  var btnAtualizarAoVivo = $('#btnAtualizarAoVivo');
+  if (btnAtualizarAoVivo) btnAtualizarAoVivo.addEventListener('click', function () { carregarAoVivo(); });
+  var btnAtualizarAcoes = $('#btnAtualizarAcoes');
+  if (btnAtualizarAcoes) btnAtualizarAcoes.addEventListener('click', function () { carregarUltimasAcoes(); });
   var tbody = $('#tabelaAdminUsuarios');
   if (tbody) tbody.addEventListener('click', aoClicarAcaoAdmin);
 
