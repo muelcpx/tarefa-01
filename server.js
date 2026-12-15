@@ -81,7 +81,21 @@ async function inicializarBanco() {
   await pool.query(`
     ALTER TABLE tarefas ADD COLUMN IF NOT EXISTS usuario_id INTEGER REFERENCES usuarios(id) ON DELETE CASCADE
   `);
-  console.log('Tabelas usuarios e tarefas prontas no PostgreSQL');
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS logs_sistema (
+      id SERIAL PRIMARY KEY,
+      usuario_id INTEGER,
+      usuario_nome TEXT,
+      usuario_email TEXT,
+      tipo TEXT,
+      descricao TEXT,
+      detalhes TEXT,
+      criado_em TIMESTAMP DEFAULT NOW()
+    )
+  `);
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_logs_sistema_criado_em ON logs_sistema (criado_em DESC)`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_logs_sistema_tipo ON logs_sistema (tipo)`);
+  console.log('Tabelas usuarios, tarefas e logs_sistema prontas no PostgreSQL');
 }
 
 // Seed automático: garante um administrador inicial (primeiro acesso administrativo)
@@ -155,6 +169,118 @@ function idValido(id) {
   return Number.isInteger(Number(id)) && Number(id) > 0;
 }
 
+// ============================ AUDITORIA: logs_sistema ============================
+function resumoTarefa(tarefa) {
+  if (!tarefa) return null;
+  return {
+    id: tarefa.id,
+    titulo: tarefa.titulo,
+    descricao: tarefa.descricao || null,
+    prazo: tarefa.prazo || null,
+    prioridade: tarefa.prioridade,
+    categoria: tarefa.categoria || null,
+    status: tarefa.status,
+    usuario_id: tarefa.usuario_id
+  };
+}
+
+async function registrarLog({ usuarioId = null, usuarioNome = null, usuarioEmail = null, tipo, descricao, detalhes = null }) {
+  try {
+    await pool.query(
+      `INSERT INTO logs_sistema (usuario_id, usuario_nome, usuario_email, tipo, descricao, detalhes)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [
+        usuarioId,
+        usuarioNome,
+        usuarioEmail,
+        tipo,
+        descricao,
+        detalhes === null || detalhes === undefined ? null : (typeof detalhes === 'string' ? detalhes : JSON.stringify(detalhes))
+      ]
+    );
+  } catch (error) {
+    // Auditoria nunca deve derrubar a requisição principal
+    console.error('Falha ao registrar log no sistema:', error.message);
+  }
+}
+
+async function registrarLogAcao(reqOuUsuario, descricao, detalhes) {
+  const usuario = reqOuUsuario && reqOuUsuario.usuario ? reqOuUsuario.usuario : reqOuUsuario;
+  if (!usuario) return;
+  await registrarLog({
+    usuarioId: usuario.id,
+    usuarioNome: usuario.nome,
+    usuarioEmail: usuario.email,
+    tipo: 'acao',
+    descricao,
+    detalhes
+  });
+}
+
+async function registrarLogErro(req, motivo, extra) {
+  const usuario = req && req.usuario ? req.usuario : null;
+  const emailTentativa = extra && extra.email ? extra.email : null;
+  await registrarLog({
+    usuarioId: extra && extra.usuarioId !== undefined ? extra.usuarioId : (usuario ? usuario.id : null),
+    usuarioNome: usuario ? usuario.nome : (extra && extra.usuarioNome ? extra.usuarioNome : null),
+    usuarioEmail: usuario ? usuario.email : emailTentativa,
+    tipo: 'erro',
+    descricao: motivo,
+    detalhes: {
+      rota: req ? `${req.method} ${req.originalUrl || req.url}` : null,
+      ...(extra && extra.detalhes ? extra.detalhes : {})
+    }
+  });
+}
+
+// Registra automaticamente qualquer resposta 5xx (erros nao tratados nas rotas)
+app.use((req, res, next) => {
+  const jsonOriginal = res.json.bind(res);
+  res.json = (body) => {
+    if (res.statusCode >= 500) {
+      const usuario = req.usuario || null;
+      registrarLog({
+        usuarioId: usuario ? usuario.id : null,
+        usuarioNome: usuario ? usuario.nome : null,
+        usuarioEmail: usuario ? usuario.email : null,
+        tipo: 'erro',
+        descricao: (body && body.erro) || 'Erro interno do servidor',
+        detalhes: { rota: `${req.method} ${req.originalUrl || req.url}`, status: res.statusCode }
+      });
+    }
+    return jsonOriginal(body);
+  };
+  next();
+});
+
+// ============================ PRESENÇA EM TEMPO REAL (em memória) ============================
+const presenca = new Map(); // usuario_id -> { aba_atual, ultima_atividade, req_por_minuto, _janelaInicio, _contador }
+
+function registrarAtividade(usuarioId) {
+  if (!usuarioId) return;
+  const agora = Date.now();
+  let registro = presenca.get(usuarioId);
+  if (!registro) {
+    registro = { aba_atual: null, ultima_atividade: agora, req_por_minuto: 0, _janelaInicio: agora, _contador: 0 };
+    presenca.set(usuarioId, registro);
+  }
+  if (agora - registro._janelaInicio >= 60000) {
+    registro._janelaInicio = agora;
+    registro._contador = 0;
+  }
+  registro._contador += 1;
+  registro.req_por_minuto = registro._contador;
+  registro.ultima_atividade = agora;
+}
+
+function atualizarPresenca(usuarioId, abaAtual) {
+  registrarAtividade(usuarioId);
+  const registro = presenca.get(usuarioId);
+  if (registro && abaAtual !== undefined && abaAtual !== null) {
+    registro.aba_atual = String(abaAtual);
+  }
+}
+
 // Middleware de autenticação: exige token JWT válido (Bearer)
 async function autenticar(req, res, next) {
   try {
@@ -163,6 +289,7 @@ async function autenticar(req, res, next) {
     const token = partes.length === 2 && partes[0] === 'Bearer' ? partes[1] : null;
 
     if (!token) {
+      await registrarLogErro(req, 'Tentativa sem token (401)');
       return res.status(401).json({ erro: 'Não autorizado. Token não informado.' });
     }
 
@@ -170,6 +297,7 @@ async function autenticar(req, res, next) {
     try {
       payload = jwt.verify(token, JWT_SECRET);
     } catch (erroToken) {
+      await registrarLogErro(req, 'Token inválido ou expirado (401)');
       return res.status(401).json({ erro: 'Token inválido ou expirado.' });
     }
 
@@ -178,13 +306,17 @@ async function autenticar(req, res, next) {
       [payload.id]
     );
     if (!usuario) {
+      await registrarLogErro(req, 'Token de usuário inexistente (401)', { usuarioId: payload.id, email: payload.email });
       return res.status(401).json({ erro: 'Não autorizado. Usuário não encontrado.' });
     }
     if (!usuario.ativo) {
+      req.usuario = usuario;
+      await registrarLogErro(req, 'Usuário desativado tentou acessar (403)');
       return res.status(403).json({ erro: 'Usuário desativado. Acesso negado.' });
     }
 
     req.usuario = usuario;
+    registrarAtividade(usuario.id);
     return next();
   } catch (error) {
     logError('Erro no middleware de autenticação:', error);
@@ -193,8 +325,9 @@ async function autenticar(req, res, next) {
 }
 
 // Middleware de administrador: exige papel = 'admin'
-function somenteAdmin(req, res, next) {
+async function somenteAdmin(req, res, next) {
   if (!req.usuario || req.usuario.papel !== 'admin') {
+    await registrarLogErro(req, 'Acesso negado a rota de admin (403)');
     return res.status(403).json({ erro: 'Acesso negado. Apenas administradores.' });
   }
   return next();
@@ -253,6 +386,7 @@ app.post('/api/auth/cadastro', async (req, res) => {
 
     const existente = await dbGet('SELECT id FROM usuarios WHERE email = $1', [email]);
     if (existente) {
+      await registrarLogErro(req, 'Cadastro com e-mail duplicado (409)', { email, usuarioId: existente.id });
       return res.status(409).json({ erro: 'E-mail já cadastrado' });
     }
 
@@ -265,6 +399,7 @@ app.post('/api/auth/cadastro', async (req, res) => {
     );
 
     const usuario = result.rows[0];
+    await registrarLogAcao(usuario, `Criou a conta: ${usuario.nome} (${usuario.email})`, usuarioPublico(usuario));
     return res.status(201).json({
       mensagem: 'Usuário cadastrado com sucesso',
       usuario: usuarioPublico(usuario),
@@ -272,6 +407,7 @@ app.post('/api/auth/cadastro', async (req, res) => {
     });
   } catch (error) {
     if (error && error.code === '23505') {
+      await registrarLogErro(req, 'Cadastro com e-mail duplicado (409)', { email });
       return res.status(409).json({ erro: 'E-mail já cadastrado' });
     }
     logError('Erro ao cadastrar usuário:', error);
@@ -291,17 +427,21 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
 
     const usuario = await dbGet('SELECT * FROM usuarios WHERE email = $1', [email]);
     if (!usuario) {
+      await registrarLogErro(req, 'Login com e-mail inexistente (401)', { email });
       return res.status(401).json({ erro: 'Credenciais inválidas' });
     }
     if (!usuario.ativo) {
+      await registrarLogErro(req, 'Login de usuário desativado (403)', { email, usuarioId: usuario.id, usuarioNome: usuario.nome });
       return res.status(403).json({ erro: 'Usuário desativado. Acesso negado.' });
     }
 
     const senhaConfere = await bcrypt.compare(String(senha), usuario.senha_hash);
     if (!senhaConfere) {
+      await registrarLogErro(req, 'Login com senha incorreta (401)', { email, usuarioId: usuario.id, usuarioNome: usuario.nome });
       return res.status(401).json({ erro: 'Credenciais inválidas' });
     }
 
+    await registrarLogAcao(usuario, `Fez login: ${usuario.nome} (${usuario.email})`, null);
     return res.json({
       token: gerarToken(usuario),
       usuario: usuarioPublico(usuario)
@@ -341,6 +481,7 @@ app.put('/api/auth/perfil', autenticar, async (req, res) => {
       [novoEmail, usuarioAtual.id]
     );
     if (emailEmUso) {
+      await registrarLogErro(req, 'Perfil: e-mail ja cadastrado por outro usuario (409)', { email: novoEmail, detalhes: { conflito_com_usuario_id: emailEmUso.id } });
       return res.status(409).json({ erro: 'E-mail já cadastrado por outro usuário' });
     }
 
@@ -361,6 +502,11 @@ app.put('/api/auth/perfil', autenticar, async (req, res) => {
     }
 
     const atualizado = result.rows[0];
+    const campos = [];
+    if (nome !== undefined && String(nome).trim() !== usuarioAtual.nome) campos.push('nome');
+    if (email !== undefined && String(email).trim().toLowerCase() !== usuarioAtual.email) campos.push('e-mail');
+    if (senha) campos.push('senha');
+    await registrarLogAcao(req, `Atualizou o perfil (${campos.length ? campos.join(', ') : 'sem alteracoes visiveis'})`, usuarioPublico(atualizado));
     return res.json({
       mensagem: 'Perfil atualizado com sucesso',
       usuario: usuarioPublico(atualizado),
@@ -368,6 +514,7 @@ app.put('/api/auth/perfil', autenticar, async (req, res) => {
     });
   } catch (error) {
     if (error && error.code === '23505') {
+      await registrarLogErro(req, 'Perfil: e-mail ja cadastrado por outro usuario (409)', { email: novoEmail });
       return res.status(409).json({ erro: 'E-mail já cadastrado por outro usuário' });
     }
     logError('Erro ao atualizar perfil:', error);
@@ -456,7 +603,9 @@ app.post('/api/tarefas', autenticar, async (req, res) => {
       VALUES ($1, $2, $3, $4, $5, $6, $7)
       RETURNING *
     `, [titulo, descricao || null, prazo || null, prioridade || 'media', categoria || null, status || 'a_fazer', req.usuario.id]);
-    res.status(201).json(result.rows[0]);
+    const criada = result.rows[0];
+    await registrarLogAcao(req, `Criou a tarefa: ${criada.titulo}`, resumoTarefa(criada));
+    res.status(201).json(criada);
   } catch (error) {
     logError('Erro ao criar tarefa:', error);
     res.status(500).json({ erro: 'Erro interno do servidor' });
@@ -496,6 +645,15 @@ app.put('/api/tarefas/:id', autenticar, async (req, res) => {
       'SELECT * FROM tarefas WHERE id = $1 AND usuario_id = $2',
       [id, req.usuario.id]
     );
+    if (tarefaExistente.status !== tarefaAtualizada.status) {
+      await registrarLogAcao(req, `Moveu a tarefa para ${tarefaAtualizada.status}: ${tarefaAtualizada.titulo}`, {
+        de: tarefaExistente.status,
+        para: tarefaAtualizada.status,
+        tarefa: resumoTarefa(tarefaAtualizada)
+      });
+    } else {
+      await registrarLogAcao(req, `Editou a tarefa: ${tarefaAtualizada.titulo}`, resumoTarefa(tarefaAtualizada));
+    }
     res.json(tarefaAtualizada);
   } catch (error) {
     logError('Erro ao atualizar tarefa:', error);
@@ -520,6 +678,7 @@ app.delete('/api/tarefas/:id', autenticar, async (req, res) => {
     }
 
     await dbRun('DELETE FROM tarefas WHERE id = $1 AND usuario_id = $2', [id, req.usuario.id]);
+    await registrarLogAcao(req, `Excluiu a tarefa: ${tarefaExistente.titulo}`, resumoTarefa(tarefaExistente));
     res.json({ mensagem: 'Tarefa deletada com sucesso' });
   } catch (error) {
     logError('Erro ao deletar tarefa:', error);
@@ -576,6 +735,7 @@ app.patch('/api/admin/usuarios/:id/status', autenticar, somenteAdmin, async (req
       [ativo, id]
     );
 
+    await registrarLogAcao(req, `${ativo ? 'Ativou' : 'Desativou'} o usuário ${result.rows[0].nome} (${result.rows[0].email})`, usuarioPublico(result.rows[0]));
     res.json({ mensagem: ativo ? 'Usuário ativado com sucesso' : 'Usuário desativado com sucesso', usuario: result.rows[0] });
   } catch (error) {
     logError('Erro ao alterar status do usuário (admin):', error);
@@ -617,6 +777,7 @@ app.patch('/api/admin/usuarios/:id/papel', autenticar, somenteAdmin, async (req,
       [papel, id]
     );
 
+    await registrarLogAcao(req, `Alterou o papel de ${result.rows[0].nome} (${result.rows[0].email}) para ${papel}`, usuarioPublico(result.rows[0]));
     res.json({ mensagem: 'Papel atualizado com sucesso', usuario: result.rows[0] });
   } catch (error) {
     logError('Erro ao alterar papel do usuário (admin):', error);
@@ -640,6 +801,91 @@ app.get('/api/admin/resumo', autenticar, somenteAdmin, async (req, res) => {
     });
   } catch (error) {
     logError('Erro ao gerar resumo (admin):', error);
+    res.status(500).json({ erro: 'Erro interno do servidor' });
+  }
+});
+
+// POST /api/presenca - Atualiza aba atual e atividade do usuario (em memoria)
+app.post('/api/presenca', autenticar, async (req, res) => {
+  const abaAtual = req.body ? req.body.aba_atual : undefined;
+  atualizarPresenca(req.usuario.id, abaAtual);
+  const registro = presenca.get(req.usuario.id);
+  return res.json({
+    ok: true,
+    usuario_id: req.usuario.id,
+    aba_atual: registro ? registro.aba_atual : null,
+    ultima_atividade: registro ? new Date(registro.ultima_atividade).toISOString() : null,
+    req_por_minuto: registro ? registro.req_por_minuto : 0
+  });
+});
+
+// GET /api/admin/ao-vivo - Presenca dos usuarios + feed recente de logs
+app.get('/api/admin/ao-vivo', autenticar, somenteAdmin, async (req, res) => {
+  try {
+    const usuarios = await dbAll(
+      'SELECT id, nome, email, papel, ativo, criado_em FROM usuarios ORDER BY id ASC'
+    );
+    const agora = Date.now();
+    const usuariosComPresenca = usuarios.map((usuario) => {
+      const registro = presenca.get(usuario.id);
+      return {
+        id: usuario.id,
+        nome: usuario.nome,
+        email: usuario.email,
+        papel: usuario.papel,
+        ativo: usuario.ativo,
+        criado_em: usuario.criado_em,
+        aba_atual: registro ? registro.aba_atual : null,
+        ultima_atividade: registro ? new Date(registro.ultima_atividade).toISOString() : null,
+        segundos_desde_ultima_atividade: registro ? Math.floor((agora - registro.ultima_atividade) / 1000) : null,
+        req_por_minuto: registro ? registro.req_por_minuto : 0
+      };
+    });
+    const logsRecentes = await dbAll(
+      "SELECT id, usuario_id, usuario_nome, usuario_email, tipo, descricao, detalhes, criado_em FROM logs_sistema WHERE tipo IN ('acao', 'erro') ORDER BY id DESC LIMIT 30"
+    );
+    res.json({ usuarios: usuariosComPresenca, logs_recentes: logsRecentes });
+  } catch (error) {
+    logError('Erro ao listar ao vivo (admin):', error);
+    res.status(500).json({ erro: 'Erro interno do servidor' });
+  }
+});
+
+// GET /api/admin/ultimas-acoes - Logs de acao com filtros opcionais
+app.get('/api/admin/ultimas-acoes', autenticar, somenteAdmin, async (req, res) => {
+  try {
+    const { busca, periodo } = req.query;
+    const params = [];
+    const conditions = ["tipo = 'acao'"];
+
+    if (periodo === 'dia') conditions.push("criado_em >= NOW() - INTERVAL '1 day'");
+    else if (periodo === 'semana') conditions.push("criado_em >= NOW() - INTERVAL '7 days'");
+    else if (periodo === 'mes') conditions.push("criado_em >= NOW() - INTERVAL '30 days'");
+
+    if (busca) {
+      params.push(`%${String(busca)}%`);
+      const p = `$${params.length}`;
+      conditions.push(`(usuario_nome ILIKE ${p} OR usuario_email ILIKE ${p} OR descricao ILIKE ${p})`);
+    }
+
+    const query = 'SELECT id, usuario_id, usuario_nome, usuario_email, tipo, descricao, detalhes, criado_em FROM logs_sistema WHERE ' + conditions.join(' AND ') + ' ORDER BY id DESC LIMIT 500';
+    const logs = await dbAll(query, params);
+    res.json(logs);
+  } catch (error) {
+    logError('Erro ao listar ultimas acoes (admin):', error);
+    res.status(500).json({ erro: 'Erro interno do servidor' });
+  }
+});
+
+// GET /api/admin/bugs - Logs de erro para investigacao
+app.get('/api/admin/bugs', autenticar, somenteAdmin, async (req, res) => {
+  try {
+    const logs = await dbAll(
+      "SELECT id, usuario_id, usuario_nome, usuario_email, tipo, descricao, detalhes, criado_em FROM logs_sistema WHERE tipo = 'erro' ORDER BY id DESC LIMIT 500"
+    );
+    res.json(logs);
+  } catch (error) {
+    logError('Erro ao listar bugs (admin):', error);
     res.status(500).json({ erro: 'Erro interno do servidor' });
   }
 });
