@@ -32,9 +32,15 @@ var draggedId = null;
 var filtros = { busca: '', prioridade: '', categoria: '', status: '', dataInicio: '', dataFim: '', somenteAtrasadas: false };
 var usuarioAtual = null;
 var adminUsuarios = [];
+var adminTarefas = [];
+var adminResumo = null;
+var adminAbaAtiva = 'dashboard';
+var adminFiltroUsuario = '';
 var categoriasConhecidas = [];
 var carregamentoSeq = 0;
 var encerrandoSessao = false;
+var bloqueandoAdmin = false;
+var adminNosRemovidos = null;
 
 function $(seletor, raiz) { return (raiz || document).querySelector(seletor); }
 
@@ -111,7 +117,15 @@ function inicialUsuario(nome) {
 }
 function papelLabel(papel) { return papel === 'admin' ? 'Administrador' : 'Usuário'; }
 
+function esPapelAdminConfirmado() {
+  return !!(usuarioAtual && usuarioAtual.papel === 'admin');
+}
+
 function exibirTela(nome) {
+  if (nome === 'admin' && !esPapelAdminConfirmado()) {
+    bloquearAcessoAdmin('Acesso negado. Apenas administradores.');
+    nome = 'board';
+  }
   var appShell = $('#appShell');
   var authScreen = $('#authScreen');
   var adminView = $('#adminView');
@@ -130,6 +144,20 @@ function exibirTela(nome) {
   if (titulo) titulo.textContent = nome === 'config' ? 'Configurações' : nome === 'admin' ? 'Painel Admin' : 'Quadro Kanban';
 }
 
+// Qualquer 403 em rota administrativa (ou tentativa forcada) expulsa para o Kanban
+function bloquearAcessoAdmin(mensagem) {
+  if (bloqueandoAdmin) return;
+  bloqueandoAdmin = true;
+  adminUsuarios = [];
+  adminTarefas = [];
+  adminResumo = null;
+  adminFiltroUsuario = '';
+  if (typeof removerNosAdminDoDom === 'function') removerNosAdminDoDom();
+  bloqueandoAdmin = false;
+  exibirTela('board');
+  mostrarToast(mensagem || 'Acesso negado. Apenas administradores.', 'error');
+}
+
 function encerrarSessao(mensagem) {
   if (encerrandoSessao) return;
   encerrandoSessao = true;
@@ -142,7 +170,37 @@ function encerrarSessao(mensagem) {
   if (mensagem) mostrarToast(mensagem, 'warning');
 }
 
+function restaurarNosAdmin() {
+  if (!adminNosRemovidos) return;
+  if (adminNosRemovidos.secao && !document.getElementById('secaoAdministracao')) {
+    adminNosRemovidos.paiSecao.insertBefore(adminNosRemovidos.secao, adminNosRemovidos.proximoSecao);
+  }
+  if (adminNosRemovidos.view && !document.getElementById('adminView')) {
+    adminNosRemovidos.paiView.insertBefore(adminNosRemovidos.view, adminNosRemovidos.proximoView);
+  }
+  adminNosRemovidos = null;
+}
+
+function removerNosAdminDoDom() {
+  if (adminNosRemovidos) return;
+  var secao = $('#secaoAdministracao');
+  var view = $('#adminView');
+  adminNosRemovidos = {
+    secao: secao,
+    paiSecao: secao ? secao.parentNode : null,
+    proximoSecao: secao ? secao.nextSibling : null,
+    view: view,
+    paiView: view ? view.parentNode : null,
+    proximoView: view ? view.nextSibling : null
+  };
+  if (secao) secao.remove();
+  if (view) view.remove();
+}
+
 function atualizarCabecalhoUsuario() {
+  // Zero vazamento: sem papel admin confirmado no /me, o bloco administrativo sai do DOM
+  if (esPapelAdminConfirmado()) restaurarNosAdmin();
+  else removerNosAdminDoDom();
   document.querySelectorAll('.user-initial').forEach(function (el) { el.textContent = usuarioAtual ? inicialUsuario(usuarioAtual.nome) : '?'; });
   document.querySelectorAll('.user-name-text').forEach(function (el) { el.textContent = usuarioAtual ? (usuarioAtual.nome || '') : ''; });
   document.querySelectorAll('.user-role-text').forEach(function (el) { el.textContent = usuarioAtual ? papelLabel(usuarioAtual.papel) : ''; });
@@ -190,6 +248,13 @@ async function apiRequest(caminho, opcoes) {
     var erro403 = new Error('Conta desativada');
     erro403.status = 403;
     throw erro403;
+  }
+  if (resposta.status === 403 && String(caminho).indexOf('/api/admin/') === 0) {
+    bloquearAcessoAdmin('Acesso negado ao Painel Admin.');
+    var erroAdmin = new Error('Acesso negado');
+    erroAdmin.status = 403;
+    erroAdmin.body = corpo;
+    throw erroAdmin;
   }
   return { status: resposta.status, ok: resposta.ok, body: corpo };
 }
@@ -924,38 +989,169 @@ function sairDaConta() {
   var form = $('#authForm');
   if (form) form.reset();
 }
-/* ---------- Painel Admin ---------- */
-function abrirAdmin() {
-  if (!usuarioAtual || usuarioAtual.papel !== 'admin') {
-    mostrarToast('Acesso negado. Apenas administradores.', 'error');
+/* ---------- Painel Admin (Fatia 2) ---------- */
+var ADMIN_ABAS = ['dashboard', 'usuarios', 'ao-vivo', 'ultimas-acoes', 'bugs'];
+
+function aplicarVisibilidadeAdmin() {
+  if (!esPapelAdminConfirmado()) return;
+  restaurarNosAdmin();
+  var secao = $('#secaoAdministracao');
+  if (secao) secao.style.display = '';
+  var adminView = $('#adminView');
+  if (adminView) adminView.style.display = 'none';
+}
+
+async function revalidarAdmin() {
+  var resultado = await apiRequest('/api/auth/me');
+  if (resultado.ok && resultado.body && resultado.body.usuario) {
+    usuarioAtual = resultado.body.usuario;
+    var tokenAtual = getToken();
+    if (tokenAtual) salvarSessao(tokenAtual, usuarioAtual);
+    atualizarCabecalhoUsuario();
+    return esPapelAdminConfirmado();
+  }
+  return false;
+}
+
+async function abrirAdmin() {
+  if (!esPapelAdminConfirmado()) {
+    bloquearAcessoAdmin('Acesso negado. Apenas administradores.');
     return;
   }
+  try {
+    var confirmado = await revalidarAdmin();
+    if (!confirmado) {
+      bloquearAcessoAdmin('Acesso negado. Apenas administradores.');
+      return;
+    }
+  } catch (erro) {
+    if (erro.status !== 401) bloquearAcessoAdmin('Não foi possível validar seu acesso de administrador.');
+    return;
+  }
+  aplicarVisibilidadeAdmin();
+  adminAbaAtiva = 'dashboard';
   exibirTela('admin');
-  carregarAdmin();
+  aplicarAbaAdmin('dashboard');
+  await carregarAdmin();
+}
+
+function aplicarAbaAdmin(aba) {
+  adminAbaAtiva = ADMIN_ABAS.indexOf(aba) > -1 ? aba : 'dashboard';
+  document.querySelectorAll('.admin-tab-btn').forEach(function (btn) {
+    var alvo = btn.getAttribute('data-admin-tab');
+    var ativo = alvo === adminAbaAtiva;
+    btn.classList.toggle('active', ativo);
+    btn.setAttribute('aria-selected', ativo ? 'true' : 'false');
+  });
+  document.querySelectorAll('.admin-tab-panel').forEach(function (painel) {
+    var alvo = painel.getAttribute('data-admin-panel');
+    painel.style.display = alvo === adminAbaAtiva ? '' : 'none';
+  });
+  var titulo = $('#pageTitle');
+  if (titulo) titulo.textContent = adminAbaAtiva === 'usuarios' ? 'Usuários Ativos' : adminAbaAtiva === 'dashboard' ? 'Dashboard Geral' : 'Painel Admin';
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+  if ((adminAbaAtiva === 'dashboard' || adminAbaAtiva === 'usuarios') && esPapelAdminConfirmado()) {
+    carregarAdmin();
+  }
 }
 
 async function carregarAdmin() {
+  if (!esPapelAdminConfirmado()) return;
   var erroEl = $('#adminError');
   if (erroEl) { erroEl.textContent = ''; erroEl.style.display = 'none'; }
   try {
     var resumoReq = apiRequest('/api/admin/resumo');
+    var tarefasReq = apiRequest('/api/admin/tarefas');
     var usuariosReq = apiRequest('/api/admin/usuarios');
     var resumo = await resumoReq;
+    var tarefasResp = await tarefasReq;
     var usuarios = await usuariosReq;
-    if (resumo.ok) {
-      var t1 = $('#adminTotalUsuarios'); if (t1) t1.textContent = resumo.body.total_usuarios;
-      var t2 = $('#adminUsuariosAtivos'); if (t2) t2.textContent = resumo.body.usuarios_ativos;
-      var t3 = $('#adminTotalTarefas'); if (t3) t3.textContent = resumo.body.total_tarefas;
-    }
+    if (!resumo.ok) throw new Error((resumo.body && resumo.body.erro) || 'Erro ao carregar resumo.');
+    if (!tarefasResp.ok) throw new Error((tarefasResp.body && tarefasResp.body.erro) || 'Erro ao carregar tarefas.');
     if (!usuarios.ok) throw new Error((usuarios.body && usuarios.body.erro) || 'Erro ao carregar usuários.');
+    adminResumo = resumo.body;
+    adminTarefas = Array.isArray(tarefasResp.body) ? tarefasResp.body : [];
     adminUsuarios = Array.isArray(usuarios.body) ? usuarios.body : [];
+    var totalTarefas = typeof adminResumo.total_tarefas === 'number' ? adminResumo.total_tarefas : adminTarefas.length;
+    var concluidas = adminTarefas.filter(function (t) { return t.status === 'concluido'; }).length;
+    var atrasadas = adminTarefas.filter(isAtrasada).length;
+    var t1 = $('#dashTotalTarefas'); if (t1) t1.textContent = totalTarefas;
+    var t2 = $('#dashConcluidas'); if (t2) t2.textContent = concluidas;
+    var t3 = $('#dashAtrasadas'); if (t3) t3.textContent = atrasadas;
+    var t4 = $('#dashTotalUsuarios'); if (t4) t4.textContent = adminResumo.total_usuarios;
+    var ativos = adminUsuarios.filter(function (u) { return u.ativo !== false; }).length;
+    var inativos = adminUsuarios.length - ativos;
+    var u1 = $('#usuariosAtivosAgora'); if (u1) u1.textContent = ativos;
+    var u2 = $('#usuariosTotalCadastrados'); if (u2) u2.textContent = adminUsuarios.length;
+    var u3 = $('#usuariosInativos'); if (u3) u3.textContent = inativos;
+    popularFiltroUsuariosAdmin();
+    renderizarTarefasAdmin();
     renderizarUsuariosAdmin();
   } catch (erro) {
-    if (erro.status === 403 && /desativad/i.test(String((erro && erro.message) || ''))) return;
-    if (erro.status === 401) return;
+    if (erro.status === 401 || erro.status === 403) return;
     console.error(erro);
     if (erroEl) { erroEl.textContent = 'Não foi possível carregar o painel admin. Tente novamente.'; erroEl.style.display = ''; }
   }
+}
+
+function popularFiltroUsuariosAdmin() {
+  var select = $('#filtroUsuarioAdmin');
+  if (!select) return;
+  var atual = adminFiltroUsuario || select.value || '';
+  var opcoes = '<option value="">Todos os usuários</option>';
+  adminUsuarios.forEach(function (u) {
+    opcoes += '<option value="' + escapeHTML(String(u.id)) + '">' + escapeHTML((u.nome || '') + ' (' + (u.email || '') + ')') + '</option>';
+  });
+  select.innerHTML = opcoes;
+  select.value = atual;
+}
+
+function statusPillHTML(status) {
+  var label = STATUS_LABELS[status] || status || '—';
+  var cls = 'status-pill status-' + String(status || '').replace(/[^a-z_]/g, '');
+  return '<span class="' + cls + '">' + escapeHTML(label) + '</span>';
+}
+
+function prioridadePillHTML(prioridade) {
+  var p = prioridade || 'media';
+  return '<span class="badge badge-' + p + '" data-prioridade="' + p + '">' + (PRIORIDADE_LABELS[p] || 'Média') + '</span>';
+}
+
+function renderizarTarefasAdmin() {
+  var tbody = $('#tabelaAdminTarefas');
+  if (!tbody) return;
+  var filtro = String(adminFiltroUsuario || '');
+  var lista = adminTarefas.filter(function (t) {
+    return !filtro || String(t.usuario_id) === filtro;
+  });
+  tbody.innerHTML = '';
+  lista.forEach(function (t) {
+    var tr = document.createElement('tr');
+    var nomeDono = t.usuario_nome || '—';
+    var emailDono = t.usuario_email || '';
+    var prazoTxt = t.prazo ? formatarData(t.prazo) : '—';
+    if (isAtrasada(t)) prazoTxt += ' · Atrasada';
+    tr.innerHTML =
+      '<td><strong>' + escapeHTML(t.titulo || '') + '</strong>' + (t.categoria ? '<br><small>' + escapeHTML(t.categoria) + '</small>' : '') + '</td>' +
+      '<td><div class="admin-user-cell"><span class="avatar avatar-sm">' + escapeHTML(inicialUsuario(nomeDono)) + '</span><span><strong>' + escapeHTML(nomeDono) + '</strong><br><small>' + escapeHTML(emailDono) + '</small></span></div></td>' +
+      '<td>' + statusPillHTML(t.status) + '</td>' +
+      '<td>' + prioridadePillHTML(t.prioridade) + '</td>' +
+      '<td>' + escapeHTML(prazoTxt) + '</td>';
+    tbody.appendChild(tr);
+  });
+  if (!lista.length) {
+    tbody.innerHTML = '<tr><td colspan="5" class="admin-empty">Nenhuma tarefa encontrada.</td></tr>';
+  }
+  var contador = $('#contadorTarefasAdmin');
+  if (contador) contador.textContent = lista.length + ' tarefa(s) exibida(s) de ' + adminTarefas.length;
+}
+
+function contarTarefasDoUsuario(usuarioId) {
+  var total = 0;
+  adminTarefas.forEach(function (t) {
+    if (String(t.usuario_id) === String(usuarioId)) total++;
+  });
+  return total;
 }
 
 function renderizarUsuariosAdmin() {
@@ -967,22 +1163,34 @@ function renderizarUsuariosAdmin() {
     var ativo = u.ativo !== false;
     var ehAtual = usuarioAtual && String(u.id) === String(usuarioAtual.id);
     var statusCls = ativo ? 'status-ativo' : 'status-desativado';
-    var statusTxt = ativo ? 'Ativo' : 'Desativado';
+    var statusTxt = ativo ? 'Ativo' : 'Inativo';
     var papelCls = u.papel === 'admin' ? 'papel-admin' : 'papel-usuario';
+    var totalTarefas = typeof u.total_tarefas === 'number' ? u.total_tarefas : contarTarefasDoUsuario(u.id);
+    var acoes;
+    if (ehAtual) {
+      acoes = '<span class="admin-self-note">Você</span>';
+    } else {
+      acoes = '<div class="admin-actions">' +
+        '<button type="button" class="btn btn-secondary btn-sm" data-admin-acao="status" data-id="' + u.id + '" data-ativo="' + (ativo ? 'true' : 'false') + '">' + (ativo ? 'Desativar' : 'Ativar') + '</button>' +
+        '<button type="button" class="btn btn-secondary btn-sm" data-admin-acao="papel" data-id="' + u.id + '" data-papel="' + escapeHTML(u.papel || 'usuario') + '">' + (u.papel === 'admin' ? 'Tornar usuário' : 'Tornar admin') + '</button>' +
+        '</div>';
+    }
     tr.innerHTML =
       '<td><div class="admin-user-cell"><span class="avatar avatar-sm">' + escapeHTML(inicialUsuario(u.nome)) + '</span>' +
       '<span><strong>' + escapeHTML(u.nome || '') + '</strong>' + (ehAtual ? ' <span class="badge-voce">Você</span>' : '') + '<br><small>' + escapeHTML(u.email || '') + '</small></span></div></td>' +
       '<td><span class="status-pill ' + statusCls + '">' + statusTxt + '</span></td>' +
       '<td><span class="papel-pill ' + papelCls + '">' + escapeHTML(papelLabel(u.papel)) + '</span></td>' +
-      '<td><div class="admin-actions">' +
-      '<button type="button" class="btn btn-secondary btn-sm" data-admin-acao="status" data-id="' + u.id + '" data-ativo="' + (ativo ? 'true' : 'false') + '">' + (ativo ? 'Desativar' : 'Ativar') + '</button>' +
-      '<button type="button" class="btn btn-secondary btn-sm" data-admin-acao="papel" data-id="' + u.id + '" data-papel="' + escapeHTML(u.papel || 'usuario') + '">' + (u.papel === 'admin' ? 'Tornar usuário' : 'Tornar admin') + '</button>' +
-      '</div></td>';
+      '<td>' + escapeHTML(String(totalTarefas)) + '</td>' +
+      '<td>' + acoes + '</td>';
     tbody.appendChild(tr);
   });
   if (!adminUsuarios.length) {
-    tbody.innerHTML = '<tr><td colspan="4" class="admin-empty">Nenhum usuário encontrado.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="5" class="admin-empty">Nenhum usuário encontrado.</td></tr>';
   }
+}
+
+function voltarAoKanban() {
+  exibirTela('board');
 }
 
 async function aoClicarAcaoAdmin(evento) {
@@ -1097,6 +1305,18 @@ async function init() {
   if (btnAbrirAdmin) btnAbrirAdmin.addEventListener('click', abrirAdmin);
   var btnVoltar = $('#btnVoltarConfig');
   if (btnVoltar) btnVoltar.addEventListener('click', voltarConfiguracoes);
+  var btnVoltarKanban = $('#btnVoltarKanban');
+  if (btnVoltarKanban) btnVoltarKanban.addEventListener('click', voltarAoKanban);
+  document.querySelectorAll('.admin-tab-btn').forEach(function (btn) {
+    btn.addEventListener('click', function () { aplicarAbaAdmin(btn.getAttribute('data-admin-tab')); });
+  });
+  var filtroUsuario = $('#filtroUsuarioAdmin');
+  if (filtroUsuario) {
+    filtroUsuario.addEventListener('change', function () {
+      adminFiltroUsuario = this.value || '';
+      renderizarTarefasAdmin();
+    });
+  }
   var tbody = $('#tabelaAdminUsuarios');
   if (tbody) tbody.addEventListener('click', aoClicarAcaoAdmin);
 

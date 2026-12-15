@@ -785,6 +785,26 @@ app.patch('/api/admin/usuarios/:id/papel', autenticar, somenteAdmin, async (req,
   }
 });
 
+// GET /api/admin/tarefas - Todas as tarefas de todos os usuarios (com nome/email do dono)
+app.get('/api/admin/tarefas', autenticar, somenteAdmin, async (req, res) => {
+  try {
+    const tarefas = await dbAll(`
+      SELECT
+        t.id, t.titulo, t.descricao, t.prazo, t.prioridade, t.categoria, t.status, t.data_criacao, t.usuario_id,
+        u.nome AS usuario_nome,
+        u.email AS usuario_email
+      FROM tarefas t
+      LEFT JOIN usuarios u ON u.id = t.usuario_id
+      ORDER BY t.data_criacao DESC, t.id DESC
+      LIMIT 1000
+    `);
+    res.json(tarefas);
+  } catch (error) {
+    logError('Erro ao listar tarefas (admin):', error);
+    res.status(500).json({ erro: 'Erro interno do servidor' });
+  }
+});
+
 // GET /api/admin/resumo - Indicadores gerais do sistema
 app.get('/api/admin/resumo', autenticar, somenteAdmin, async (req, res) => {
   try {
