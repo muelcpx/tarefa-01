@@ -1,6 +1,9 @@
 require('dotenv').config();
 const express = require('express');
 const { Pool } = require('pg');
+const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
+const rateLimit = require('express-rate-limit');
 const fs = require('fs');
 const path = require('path');
 
@@ -81,6 +84,22 @@ async function inicializarBanco() {
   console.log('Tabelas usuarios e tarefas prontas no PostgreSQL');
 }
 
+// Seed automático: garante um administrador inicial (primeiro acesso administrativo)
+async function seedAdminInicial() {
+  const existente = await dbGet("SELECT id FROM usuarios WHERE papel = 'admin' LIMIT 1");
+  if (existente) return;
+
+  const senhaPadrao = process.env.ADMIN_SEED_SENHA || 'Admin@123';
+  const senhaHash = await bcrypt.hash(senhaPadrao, 10);
+  await pool.query(
+    `INSERT INTO usuarios (nome, email, senha_hash, papel, ativo)
+     VALUES ($1, $2, $3, 'admin', true)
+     ON CONFLICT (email) DO UPDATE SET papel = 'admin', ativo = true`,
+    ['Administrador', 'admin@sistema.com', senhaHash]
+  );
+  console.log('Administrador inicial criado: admin@sistema.com (troque a senha no primeiro acesso)');
+}
+
 // Helper functions para operações com o PostgreSQL
 async function dbAll(query, params = []) {
   const result = await pool.query(query, params);
@@ -100,6 +119,87 @@ async function dbRun(query, params = []) {
     changes: result.rowCount
   };
 }
+
+// Configuração do JWT
+const JWT_SECRET = process.env.JWT_SECRET || 'troque-esta-chave-secreta-no-env';
+const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '7d';
+
+function gerarToken(usuario) {
+  return jwt.sign(
+    { id: usuario.id, email: usuario.email, papel: usuario.papel },
+    JWT_SECRET,
+    { expiresIn: JWT_EXPIRES_IN }
+  );
+}
+
+function usuarioPublico(usuario) {
+  return {
+    id: usuario.id,
+    nome: usuario.nome,
+    email: usuario.email,
+    papel: usuario.papel,
+    ativo: usuario.ativo,
+    criado_em: usuario.criado_em
+  };
+}
+
+function emailValido(email) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email || '').trim());
+}
+
+// Middleware de autenticação: exige token JWT válido (Bearer)
+async function autenticar(req, res, next) {
+  try {
+    const authHeader = req.headers.authorization || '';
+    const partes = authHeader.split(' ');
+    const token = partes.length === 2 && partes[0] === 'Bearer' ? partes[1] : null;
+
+    if (!token) {
+      return res.status(401).json({ erro: 'Não autorizado. Token não informado.' });
+    }
+
+    let payload;
+    try {
+      payload = jwt.verify(token, JWT_SECRET);
+    } catch (erroToken) {
+      return res.status(401).json({ erro: 'Token inválido ou expirado.' });
+    }
+
+    const usuario = await dbGet(
+      'SELECT id, nome, email, papel, ativo, criado_em FROM usuarios WHERE id = $1',
+      [payload.id]
+    );
+    if (!usuario) {
+      return res.status(401).json({ erro: 'Não autorizado. Usuário não encontrado.' });
+    }
+    if (!usuario.ativo) {
+      return res.status(403).json({ erro: 'Usuário desativado. Acesso negado.' });
+    }
+
+    req.usuario = usuario;
+    return next();
+  } catch (error) {
+    logError('Erro no middleware de autenticação:', error);
+    return res.status(500).json({ erro: 'Erro interno do servidor' });
+  }
+}
+
+// Middleware de administrador: exige papel = 'admin'
+function somenteAdmin(req, res, next) {
+  if (!req.usuario || req.usuario.papel !== 'admin') {
+    return res.status(403).json({ erro: 'Acesso negado. Apenas administradores.' });
+  }
+  return next();
+}
+
+// Rate limit específico para o login (proteção contra força bruta)
+const loginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutos
+  max: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { erro: 'Muitas tentativas de login. Tente novamente em alguns minutos.' }
+});
 
 // Validação de campos obrigatórios
 function validarTarefa(tarefa) {
@@ -124,16 +224,159 @@ function validarTarefa(tarefa) {
   return erros;
 }
 
-// Rotas da API
+// ============================ AUTENTICAÇÃO ============================
 
-// GET /api/tarefas - Listar todas as tarefas
-app.get('/api/tarefas', async (req, res) => {
+// POST /api/auth/cadastro - Criar nova conta (papel = 'usuario' por padrão)
+app.post('/api/auth/cadastro', async (req, res) => {
   try {
-    const { status, prioridade, categoria } = req.query;
-    let query = 'SELECT * FROM tarefas';
-    const params = [];
-    const conditions = [];
-    
+    const nome = String((req.body && req.body.nome) || '').trim();
+    const email = String((req.body && req.body.email) || '').trim().toLowerCase();
+    const senha = (req.body && req.body.senha) || '';
+
+    const erros = [];
+    if (!nome) erros.push('Nome é obrigatório');
+    if (!email) erros.push('E-mail é obrigatório');
+    else if (!emailValido(email)) erros.push('E-mail inválido');
+    if (!senha) erros.push('Senha é obrigatória');
+    else if (String(senha).length < 6) erros.push('A senha deve ter pelo menos 6 caracteres');
+    if (erros.length > 0) {
+      return res.status(400).json({ erros });
+    }
+
+    const existente = await dbGet('SELECT id FROM usuarios WHERE email = $1', [email]);
+    if (existente) {
+      return res.status(409).json({ erro: 'E-mail já cadastrado' });
+    }
+
+    const senhaHash = await bcrypt.hash(String(senha), 10);
+    const result = await pool.query(
+      `INSERT INTO usuarios (nome, email, senha_hash, papel, ativo)
+       VALUES ($1, $2, $3, 'usuario', true)
+       RETURNING id, nome, email, papel, ativo, criado_em`,
+      [nome, email, senhaHash]
+    );
+
+    const usuario = result.rows[0];
+    return res.status(201).json({
+      mensagem: 'Usuário cadastrado com sucesso',
+      usuario: usuarioPublico(usuario),
+      token: gerarToken(usuario)
+    });
+  } catch (error) {
+    if (error && error.code === '23505') {
+      return res.status(409).json({ erro: 'E-mail já cadastrado' });
+    }
+    logError('Erro ao cadastrar usuário:', error);
+    return res.status(500).json({ erro: 'Erro interno do servidor' });
+  }
+});
+
+// POST /api/auth/login - Autenticar (com rate limit contra força bruta)
+app.post('/api/auth/login', loginLimiter, async (req, res) => {
+  try {
+    const email = String((req.body && req.body.email) || '').trim().toLowerCase();
+    const senha = (req.body && req.body.senha) || '';
+
+    if (!email || !senha) {
+      return res.status(400).json({ erro: 'E-mail e senha são obrigatórios' });
+    }
+
+    const usuario = await dbGet('SELECT * FROM usuarios WHERE email = $1', [email]);
+    if (!usuario) {
+      return res.status(401).json({ erro: 'Credenciais inválidas' });
+    }
+    if (!usuario.ativo) {
+      return res.status(403).json({ erro: 'Usuário desativado. Acesso negado.' });
+    }
+
+    const senhaConfere = await bcrypt.compare(String(senha), usuario.senha_hash);
+    if (!senhaConfere) {
+      return res.status(401).json({ erro: 'Credenciais inválidas' });
+    }
+
+    return res.json({
+      token: gerarToken(usuario),
+      usuario: usuarioPublico(usuario)
+    });
+  } catch (error) {
+    logError('Erro ao fazer login:', error);
+    return res.status(500).json({ erro: 'Erro interno do servidor' });
+  }
+});
+
+// GET /api/auth/me - Dados do usuário autenticado
+app.get('/api/auth/me', autenticar, async (req, res) => {
+  return res.json({ usuario: usuarioPublico(req.usuario) });
+});
+
+// PUT /api/auth/perfil - Editar nome, e-mail e/ou senha do próprio usuário
+app.put('/api/auth/perfil', autenticar, async (req, res) => {
+  try {
+    const { nome, email, senha } = req.body || {};
+    const usuarioAtual = req.usuario;
+
+    const novoNome = nome !== undefined ? String(nome).trim() : usuarioAtual.nome;
+    const novoEmail = email !== undefined ? String(email).trim().toLowerCase() : usuarioAtual.email;
+
+    if (!novoNome) {
+      return res.status(400).json({ erro: 'Nome é obrigatório' });
+    }
+    if (!emailValido(novoEmail)) {
+      return res.status(400).json({ erro: 'E-mail inválido' });
+    }
+    if (senha !== undefined && senha !== null && String(senha).length < 6) {
+      return res.status(400).json({ erro: 'A senha deve ter pelo menos 6 caracteres' });
+    }
+
+    const emailEmUso = await dbGet(
+      'SELECT id FROM usuarios WHERE email = $1 AND id <> $2',
+      [novoEmail, usuarioAtual.id]
+    );
+    if (emailEmUso) {
+      return res.status(409).json({ erro: 'E-mail já cadastrado por outro usuário' });
+    }
+
+    let result;
+    if (senha) {
+      const senhaHash = await bcrypt.hash(String(senha), 10);
+      result = await pool.query(
+        `UPDATE usuarios SET nome = $1, email = $2, senha_hash = $3 WHERE id = $4
+         RETURNING id, nome, email, papel, ativo, criado_em`,
+        [novoNome, novoEmail, senhaHash, usuarioAtual.id]
+      );
+    } else {
+      result = await pool.query(
+        `UPDATE usuarios SET nome = $1, email = $2 WHERE id = $3
+         RETURNING id, nome, email, papel, ativo, criado_em`,
+        [novoNome, novoEmail, usuarioAtual.id]
+      );
+    }
+
+    const atualizado = result.rows[0];
+    return res.json({
+      mensagem: 'Perfil atualizado com sucesso',
+      usuario: usuarioPublico(atualizado),
+      token: gerarToken(atualizado)
+    });
+  } catch (error) {
+    if (error && error.code === '23505') {
+      return res.status(409).json({ erro: 'E-mail já cadastrado por outro usuário' });
+    }
+    logError('Erro ao atualizar perfil:', error);
+    return res.status(500).json({ erro: 'Erro interno do servidor' });
+  }
+});
+
+// ============================ TAREFAS (AUTENTICADAS E ISOLADAS) ============================
+
+// GET /api/tarefas - Listar apenas as tarefas do usuário autenticado
+// Filtros (query params): status, prioridade, categoria, busca, data_inicio, data_fim
+app.get('/api/tarefas', autenticar, async (req, res) => {
+  try {
+    const { status, prioridade, categoria, busca, data_inicio, data_fim } = req.query;
+    const params = [req.usuario.id];
+    const conditions = ['usuario_id = $1'];
+
     if (status) {
       params.push(status);
       conditions.push(`status = $${params.length}`);
@@ -146,13 +389,22 @@ app.get('/api/tarefas', async (req, res) => {
       params.push(categoria);
       conditions.push(`categoria = $${params.length}`);
     }
-    
-    if (conditions.length > 0) {
-      query += ' WHERE ' + conditions.join(' AND ');
+    if (busca) {
+      params.push(`%${String(busca)}%`);
+      const p = `$${params.length}`;
+      conditions.push(`(titulo ILIKE ${p} OR descricao ILIKE ${p} OR categoria ILIKE ${p})`);
     }
-    
-    query += ' ORDER BY data_criacao DESC';
-    
+    if (data_inicio) {
+      params.push(data_inicio);
+      conditions.push(`prazo >= $${params.length}`);
+    }
+    if (data_fim) {
+      params.push(data_fim);
+      conditions.push(`prazo <= $${params.length}`);
+    }
+
+    const query = 'SELECT * FROM tarefas WHERE ' + conditions.join(' AND ') + ' ORDER BY data_criacao DESC';
+
     const tarefas = await dbAll(query, params);
     res.json(tarefas);
   } catch (error) {
@@ -161,16 +413,16 @@ app.get('/api/tarefas', async (req, res) => {
   }
 });
 
-// GET /api/tarefas/:id - Buscar tarefa por ID
-app.get('/api/tarefas/:id', async (req, res) => {
+// GET /api/tarefas/:id - Buscar tarefa do próprio usuário
+app.get('/api/tarefas/:id', autenticar, async (req, res) => {
   try {
     const { id } = req.params;
-    const tarefa = await dbGet('SELECT * FROM tarefas WHERE id = $1', [id]);
-    
+    const tarefa = await dbGet('SELECT * FROM tarefas WHERE id = $1 AND usuario_id = $2', [id, req.usuario.id]);
+
     if (!tarefa) {
       return res.status(404).json({ erro: 'Tarefa não encontrada' });
     }
-    
+
     res.json(tarefa);
   } catch (error) {
     logError('Erro ao buscar tarefa:', error);
@@ -178,21 +430,21 @@ app.get('/api/tarefas/:id', async (req, res) => {
   }
 });
 
-// POST /api/tarefas - Criar nova tarefa
-app.post('/api/tarefas', async (req, res) => {
+// POST /api/tarefas - Criar tarefa vinculada ao usuário autenticado
+app.post('/api/tarefas', autenticar, async (req, res) => {
   try {
     const erros = validarTarefa(req.body);
     if (erros.length > 0) {
       return res.status(400).json({ erros });
     }
-    
+
     const { titulo, descricao, prazo, prioridade, categoria, status } = req.body;
-    
+
     const result = await pool.query(`
-      INSERT INTO tarefas (titulo, descricao, prazo, prioridade, categoria, status)
-      VALUES ($1, $2, $3, $4, $5, $6)
+      INSERT INTO tarefas (titulo, descricao, prazo, prioridade, categoria, status, usuario_id)
+      VALUES ($1, $2, $3, $4, $5, $6, $7)
       RETURNING *
-    `, [titulo, descricao || null, prazo || null, prioridade || 'media', categoria || null, status || 'a_fazer']);
+    `, [titulo, descricao || null, prazo || null, prioridade || 'media', categoria || null, status || 'a_fazer', req.usuario.id]);
     res.status(201).json(result.rows[0]);
   } catch (error) {
     logError('Erro ao criar tarefa:', error);
@@ -200,17 +452,20 @@ app.post('/api/tarefas', async (req, res) => {
   }
 });
 
-// PUT /api/tarefas/:id - Atualizar tarefa
-app.put('/api/tarefas/:id', async (req, res) => {
+// PUT /api/tarefas/:id - Atualizar tarefa (somente a própria)
+app.put('/api/tarefas/:id', autenticar, async (req, res) => {
   try {
     const { id } = req.params;
     const erros = validarTarefa(req.body);
-    
+
     if (erros.length > 0) {
       return res.status(400).json({ erros });
     }
-    
-    const tarefaExistente = await dbGet('SELECT * FROM tarefas WHERE id = $1', [id]);
+
+    const tarefaExistente = await dbGet(
+      'SELECT * FROM tarefas WHERE id = $1 AND usuario_id = $2',
+      [id, req.usuario.id]
+    );
     if (!tarefaExistente) {
       return res.status(404).json({ erro: 'Tarefa não encontrada' });
     }
@@ -220,10 +475,13 @@ app.put('/api/tarefas/:id', async (req, res) => {
     await dbRun(`
       UPDATE tarefas
       SET titulo = $1, descricao = $2, prazo = $3, prioridade = $4, categoria = $5, status = $6
-      WHERE id = $7
-    `, [titulo, descricao || null, prazo || null, prioridade || 'media', categoria || null, status || 'a_fazer', id]);
+      WHERE id = $7 AND usuario_id = $8
+    `, [titulo, descricao || null, prazo || null, prioridade || 'media', categoria || null, status || 'a_fazer', id, req.usuario.id]);
 
-    const tarefaAtualizada = await dbGet('SELECT * FROM tarefas WHERE id = $1', [id]);
+    const tarefaAtualizada = await dbGet(
+      'SELECT * FROM tarefas WHERE id = $1 AND usuario_id = $2',
+      [id, req.usuario.id]
+    );
     res.json(tarefaAtualizada);
   } catch (error) {
     logError('Erro ao atualizar tarefa:', error);
@@ -231,20 +489,114 @@ app.put('/api/tarefas/:id', async (req, res) => {
   }
 });
 
-// DELETE /api/tarefas/:id - Deletar tarefa
-app.delete('/api/tarefas/:id', async (req, res) => {
+// DELETE /api/tarefas/:id - Deletar tarefa (somente a própria)
+app.delete('/api/tarefas/:id', autenticar, async (req, res) => {
   try {
     const { id } = req.params;
-    
-    const tarefaExistente = await dbGet('SELECT * FROM tarefas WHERE id = $1', [id]);
+
+    const tarefaExistente = await dbGet(
+      'SELECT * FROM tarefas WHERE id = $1 AND usuario_id = $2',
+      [id, req.usuario.id]
+    );
     if (!tarefaExistente) {
       return res.status(404).json({ erro: 'Tarefa não encontrada' });
     }
 
-    await dbRun('DELETE FROM tarefas WHERE id = $1', [id]);
+    await dbRun('DELETE FROM tarefas WHERE id = $1 AND usuario_id = $2', [id, req.usuario.id]);
     res.json({ mensagem: 'Tarefa deletada com sucesso' });
   } catch (error) {
     logError('Erro ao deletar tarefa:', error);
+    res.status(500).json({ erro: 'Erro interno do servidor' });
+  }
+});
+
+// ============================ ADMINISTRAÇÃO ============================
+
+// GET /api/admin/usuarios - Listar todos os usuários (sem senha_hash)
+app.get('/api/admin/usuarios', autenticar, somenteAdmin, async (req, res) => {
+  try {
+    const usuarios = await dbAll(
+      'SELECT id, nome, email, papel, ativo, criado_em FROM usuarios ORDER BY id ASC'
+    );
+    res.json(usuarios);
+  } catch (error) {
+    logError('Erro ao listar usuários (admin):', error);
+    res.status(500).json({ erro: 'Erro interno do servidor' });
+  }
+});
+
+// PATCH /api/admin/usuarios/:id/status - Ativar/desativar usuário
+app.patch('/api/admin/usuarios/:id/status', autenticar, somenteAdmin, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { ativo } = req.body || {};
+
+    if (typeof ativo !== 'boolean') {
+      return res.status(400).json({ erro: "O campo 'ativo' deve ser true ou false" });
+    }
+
+    const alvo = await dbGet('SELECT id, nome, email, papel, ativo FROM usuarios WHERE id = $1', [id]);
+    if (!alvo) {
+      return res.status(404).json({ erro: 'Usuário não encontrado' });
+    }
+
+    const result = await pool.query(
+      `UPDATE usuarios SET ativo = $1 WHERE id = $2
+       RETURNING id, nome, email, papel, ativo, criado_em`,
+      [ativo, id]
+    );
+
+    res.json({ mensagem: ativo ? 'Usuário ativado com sucesso' : 'Usuário desativado com sucesso', usuario: result.rows[0] });
+  } catch (error) {
+    logError('Erro ao alterar status do usuário (admin):', error);
+    res.status(500).json({ erro: 'Erro interno do servidor' });
+  }
+});
+
+// PATCH /api/admin/usuarios/:id/papel - Alterar papel entre 'usuario' e 'admin'
+app.patch('/api/admin/usuarios/:id/papel', autenticar, somenteAdmin, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { papel } = req.body || {};
+
+    if (!['usuario', 'admin'].includes(papel)) {
+      return res.status(400).json({ erro: "Papel inválido. Use 'usuario' ou 'admin'." });
+    }
+
+    const alvo = await dbGet('SELECT id, nome, email, papel, ativo FROM usuarios WHERE id = $1', [id]);
+    if (!alvo) {
+      return res.status(404).json({ erro: 'Usuário não encontrado' });
+    }
+
+    const result = await pool.query(
+      `UPDATE usuarios SET papel = $1 WHERE id = $2
+       RETURNING id, nome, email, papel, ativo, criado_em`,
+      [papel, id]
+    );
+
+    res.json({ mensagem: 'Papel atualizado com sucesso', usuario: result.rows[0] });
+  } catch (error) {
+    logError('Erro ao alterar papel do usuário (admin):', error);
+    res.status(500).json({ erro: 'Erro interno do servidor' });
+  }
+});
+
+// GET /api/admin/resumo - Indicadores gerais do sistema
+app.get('/api/admin/resumo', autenticar, somenteAdmin, async (req, res) => {
+  try {
+    const resumo = await dbGet(`
+      SELECT
+        (SELECT COUNT(*) FROM usuarios) AS total_usuarios,
+        (SELECT COUNT(*) FROM usuarios WHERE ativo = true) AS usuarios_ativos,
+        (SELECT COUNT(*) FROM tarefas) AS total_tarefas
+    `);
+    res.json({
+      total_usuarios: Number(resumo.total_usuarios),
+      usuarios_ativos: Number(resumo.usuarios_ativos),
+      total_tarefas: Number(resumo.total_tarefas)
+    });
+  } catch (error) {
+    logError('Erro ao gerar resumo (admin):', error);
     res.status(500).json({ erro: 'Erro interno do servidor' });
   }
 });
@@ -259,12 +611,13 @@ app.get('*', (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
 
-// Iniciar servidor (após conectar ao PostgreSQL e criar/adaptar as tabelas)
+// Iniciar servidor (após conectar ao PostgreSQL, criar/adaptar as tabelas e rodar o seed)
 async function iniciarServidor() {
   const client = await pool.connect();
   client.release();
   console.log('Conectado ao banco de dados PostgreSQL');
   await inicializarBanco();
+  await seedAdminInicial();
   app.listen(PORT, () => {
     console.log(`Servidor rodando na porta ${PORT}`);
     console.log(`API disponível em http://localhost:${PORT}/api`);
