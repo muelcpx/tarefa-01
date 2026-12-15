@@ -5,6 +5,7 @@ node_modules/
 database.sqlite
 *.sqlite
 *.db
+*.sql
 
 # Variáveis de ambiente
 .env

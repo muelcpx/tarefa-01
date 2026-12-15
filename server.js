@@ -1,6 +1,6 @@
 require('dotenv').config();
 const express = require('express');
-const sqlite3 = require('sqlite3').verbose();
+const { Pool } = require('pg');
 const fs = require('fs');
 const path = require('path');
 
@@ -36,58 +36,69 @@ process.on('unhandledRejection', (reason, promise) => {
   logError('Unhandled Rejection at:', { promise, reason });
 });
 
-// Inicialização do banco de dados SQLite
-const dbPath = path.join(__dirname, 'database.sqlite');
-const db = new sqlite3.Database(dbPath, (err) => {
-  if (err) {
-    logError('Erro ao conectar ao banco de dados:', err);
-  } else {
-    console.log('Conectado ao banco de dados SQLite');
-  }
+// Inicialização do banco de dados PostgreSQL (Supabase)
+if (!process.env.DATABASE_URL) {
+  console.error('DATABASE_URL não definida no .env');
+}
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+  ssl: { rejectUnauthorized: false }
+});
+pool.on('error', (err) => {
+  logError('Erro no pool de conexões com o PostgreSQL:', err);
 });
 
-// Criar tabela tarefas
-db.serialize(() => {
-  db.run(`
+// Criar/adaptar tabelas automaticamente ao iniciar
+async function inicializarBanco() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS usuarios (
+      id SERIAL PRIMARY KEY,
+      nome TEXT NOT NULL,
+      email TEXT UNIQUE NOT NULL,
+      senha_hash TEXT NOT NULL,
+      papel TEXT DEFAULT 'usuario' CHECK (papel IN ('admin', 'usuario')),
+      ativo BOOLEAN DEFAULT true,
+      criado_em TIMESTAMP DEFAULT NOW()
+    )
+  `);
+  await pool.query(`
     CREATE TABLE IF NOT EXISTS tarefas (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id SERIAL PRIMARY KEY,
       titulo TEXT NOT NULL,
       descricao TEXT,
       prazo DATE,
       prioridade TEXT NOT NULL CHECK (prioridade IN ('baixa', 'media', 'alta', 'urgente')),
       categoria TEXT,
       status TEXT NOT NULL DEFAULT 'a_fazer' CHECK (status IN ('a_fazer', 'em_desenvolvimento', 'em_revisao', 'concluido')),
-      data_criacao DATETIME DEFAULT CURRENT_TIMESTAMP
+      data_criacao TIMESTAMP DEFAULT NOW(),
+      usuario_id INTEGER REFERENCES usuarios(id) ON DELETE CASCADE
     )
   `);
-});
-
-// Helper functions para promisificar operações do sqlite3
-function dbAll(query, params = []) {
-  return new Promise((resolve, reject) => {
-    db.all(query, params, (err, rows) => {
-      if (err) reject(err);
-      else resolve(rows);
-    });
-  });
+  // Bancos já existentes: adiciona usuario_id caso a tabela tarefas seja anterior a esta etapa
+  await pool.query(`
+    ALTER TABLE tarefas ADD COLUMN IF NOT EXISTS usuario_id INTEGER REFERENCES usuarios(id) ON DELETE CASCADE
+  `);
+  console.log('Tabelas usuarios e tarefas prontas no PostgreSQL');
 }
 
-function dbGet(query, params = []) {
-  return new Promise((resolve, reject) => {
-    db.get(query, params, (err, row) => {
-      if (err) reject(err);
-      else resolve(row);
-    });
-  });
+// Helper functions para operações com o PostgreSQL
+async function dbAll(query, params = []) {
+  const result = await pool.query(query, params);
+  return result.rows;
 }
 
-function dbRun(query, params = []) {
-  return new Promise((resolve, reject) => {
-    db.run(query, params, function(err) {
-      if (err) reject(err);
-      else resolve({ lastInsertRowid: this.lastID, changes: this.changes });
-    });
-  });
+async function dbGet(query, params = []) {
+  const result = await pool.query(query, params);
+  return result.rows[0];
+}
+
+async function dbRun(query, params = []) {
+  const result = await pool.query(query, params);
+  return {
+    rows: result.rows,
+    lastInsertRowid: result.rows[0] ? result.rows[0].id : undefined,
+    changes: result.rowCount
+  };
 }
 
 // Validação de campos obrigatórios
@@ -124,16 +135,16 @@ app.get('/api/tarefas', async (req, res) => {
     const conditions = [];
     
     if (status) {
-      conditions.push('status = ?');
       params.push(status);
+      conditions.push(`status = $${params.length}`);
     }
     if (prioridade) {
-      conditions.push('prioridade = ?');
       params.push(prioridade);
+      conditions.push(`prioridade = $${params.length}`);
     }
     if (categoria) {
-      conditions.push('categoria = ?');
       params.push(categoria);
+      conditions.push(`categoria = $${params.length}`);
     }
     
     if (conditions.length > 0) {
@@ -154,7 +165,7 @@ app.get('/api/tarefas', async (req, res) => {
 app.get('/api/tarefas/:id', async (req, res) => {
   try {
     const { id } = req.params;
-    const tarefa = await dbGet('SELECT * FROM tarefas WHERE id = ?', [id]);
+    const tarefa = await dbGet('SELECT * FROM tarefas WHERE id = $1', [id]);
     
     if (!tarefa) {
       return res.status(404).json({ erro: 'Tarefa não encontrada' });
@@ -177,13 +188,12 @@ app.post('/api/tarefas', async (req, res) => {
     
     const { titulo, descricao, prazo, prioridade, categoria, status } = req.body;
     
-    const result = await dbRun(`
+    const result = await pool.query(`
       INSERT INTO tarefas (titulo, descricao, prazo, prioridade, categoria, status)
-      VALUES (?, ?, ?, ?, ?, ?)
+      VALUES ($1, $2, $3, $4, $5, $6)
+      RETURNING *
     `, [titulo, descricao || null, prazo || null, prioridade || 'media', categoria || null, status || 'a_fazer']);
-    
-    const novaTarefa = await dbGet('SELECT * FROM tarefas WHERE id = ?', [result.lastInsertRowid]);
-    res.status(201).json(novaTarefa);
+    res.status(201).json(result.rows[0]);
   } catch (error) {
     logError('Erro ao criar tarefa:', error);
     res.status(500).json({ erro: 'Erro interno do servidor' });
@@ -200,20 +210,20 @@ app.put('/api/tarefas/:id', async (req, res) => {
       return res.status(400).json({ erros });
     }
     
-    const tarefaExistente = await dbGet('SELECT * FROM tarefas WHERE id = ?', [id]);
+    const tarefaExistente = await dbGet('SELECT * FROM tarefas WHERE id = $1', [id]);
     if (!tarefaExistente) {
       return res.status(404).json({ erro: 'Tarefa não encontrada' });
     }
-    
+
     const { titulo, descricao, prazo, prioridade, categoria, status } = req.body;
-    
+
     await dbRun(`
-      UPDATE tarefas 
-      SET titulo = ?, descricao = ?, prazo = ?, prioridade = ?, categoria = ?, status = ?
-      WHERE id = ?
+      UPDATE tarefas
+      SET titulo = $1, descricao = $2, prazo = $3, prioridade = $4, categoria = $5, status = $6
+      WHERE id = $7
     `, [titulo, descricao || null, prazo || null, prioridade || 'media', categoria || null, status || 'a_fazer', id]);
-    
-    const tarefaAtualizada = await dbGet('SELECT * FROM tarefas WHERE id = ?', [id]);
+
+    const tarefaAtualizada = await dbGet('SELECT * FROM tarefas WHERE id = $1', [id]);
     res.json(tarefaAtualizada);
   } catch (error) {
     logError('Erro ao atualizar tarefa:', error);
@@ -226,12 +236,12 @@ app.delete('/api/tarefas/:id', async (req, res) => {
   try {
     const { id } = req.params;
     
-    const tarefaExistente = await dbGet('SELECT * FROM tarefas WHERE id = ?', [id]);
+    const tarefaExistente = await dbGet('SELECT * FROM tarefas WHERE id = $1', [id]);
     if (!tarefaExistente) {
       return res.status(404).json({ erro: 'Tarefa não encontrada' });
     }
-    
-    await dbRun('DELETE FROM tarefas WHERE id = ?', [id]);
+
+    await dbRun('DELETE FROM tarefas WHERE id = $1', [id]);
     res.json({ mensagem: 'Tarefa deletada com sucesso' });
   } catch (error) {
     logError('Erro ao deletar tarefa:', error);
@@ -249,9 +259,20 @@ app.get('*', (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
 
-// Iniciar servidor
-app.listen(PORT, () => {
-  console.log(`Servidor rodando na porta ${PORT}`);
-  console.log(`API disponível em http://localhost:${PORT}/api`);
-  console.log(`Health check: http://localhost:${PORT}/api/health`);
+// Iniciar servidor (após conectar ao PostgreSQL e criar/adaptar as tabelas)
+async function iniciarServidor() {
+  const client = await pool.connect();
+  client.release();
+  console.log('Conectado ao banco de dados PostgreSQL');
+  await inicializarBanco();
+  app.listen(PORT, () => {
+    console.log(`Servidor rodando na porta ${PORT}`);
+    console.log(`API disponível em http://localhost:${PORT}/api`);
+    console.log(`Health check: http://localhost:${PORT}/api/health`);
+  });
+}
+
+iniciarServidor().catch((error) => {
+  logError('Erro ao iniciar o servidor/banco de dados:', error);
+  process.exit(1);
 });
