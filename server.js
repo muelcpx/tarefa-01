@@ -3,7 +3,7 @@ const express = require('express');
 const { Pool } = require('pg');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
-const rateLimit = require('express-rate-limit');
+const { rateLimit } = require('express-rate-limit');
 const fs = require('fs');
 const path = require('path');
 
@@ -121,7 +121,11 @@ async function dbRun(query, params = []) {
 }
 
 // Configuração do JWT
-const JWT_SECRET = process.env.JWT_SECRET || 'troque-esta-chave-secreta-no-env';
+if (!process.env.JWT_SECRET) {
+  console.error('JWT_SECRET não definida no .env — defina um segredo forte antes de iniciar.');
+  process.exit(1);
+}
+const JWT_SECRET = process.env.JWT_SECRET;
 const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '7d';
 
 function gerarToken(usuario) {
@@ -145,6 +149,10 @@ function usuarioPublico(usuario) {
 
 function emailValido(email) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email || '').trim());
+}
+
+function idValido(id) {
+  return Number.isInteger(Number(id)) && Number(id) > 0;
 }
 
 // Middleware de autenticação: exige token JWT válido (Bearer)
@@ -417,6 +425,9 @@ app.get('/api/tarefas', autenticar, async (req, res) => {
 app.get('/api/tarefas/:id', autenticar, async (req, res) => {
   try {
     const { id } = req.params;
+    if (!idValido(id)) {
+      return res.status(404).json({ erro: 'Tarefa não encontrada' });
+    }
     const tarefa = await dbGet('SELECT * FROM tarefas WHERE id = $1 AND usuario_id = $2', [id, req.usuario.id]);
 
     if (!tarefa) {
@@ -456,6 +467,9 @@ app.post('/api/tarefas', autenticar, async (req, res) => {
 app.put('/api/tarefas/:id', autenticar, async (req, res) => {
   try {
     const { id } = req.params;
+    if (!idValido(id)) {
+      return res.status(404).json({ erro: 'Tarefa não encontrada' });
+    }
     const erros = validarTarefa(req.body);
 
     if (erros.length > 0) {
@@ -493,6 +507,9 @@ app.put('/api/tarefas/:id', autenticar, async (req, res) => {
 app.delete('/api/tarefas/:id', autenticar, async (req, res) => {
   try {
     const { id } = req.params;
+    if (!idValido(id)) {
+      return res.status(404).json({ erro: 'Tarefa não encontrada' });
+    }
 
     const tarefaExistente = await dbGet(
       'SELECT * FROM tarefas WHERE id = $1 AND usuario_id = $2',
@@ -529,6 +546,9 @@ app.get('/api/admin/usuarios', autenticar, somenteAdmin, async (req, res) => {
 app.patch('/api/admin/usuarios/:id/status', autenticar, somenteAdmin, async (req, res) => {
   try {
     const { id } = req.params;
+    if (!idValido(id)) {
+      return res.status(404).json({ erro: 'Usuário não encontrado' });
+    }
     const { ativo } = req.body || {};
 
     if (typeof ativo !== 'boolean') {
@@ -538,6 +558,16 @@ app.patch('/api/admin/usuarios/:id/status', autenticar, somenteAdmin, async (req
     const alvo = await dbGet('SELECT id, nome, email, papel, ativo FROM usuarios WHERE id = $1', [id]);
     if (!alvo) {
       return res.status(404).json({ erro: 'Usuário não encontrado' });
+    }
+
+    if (ativo === false && Number(id) === Number(req.usuario.id)) {
+      return res.status(400).json({ erro: 'Você não pode desativar sua própria conta.' });
+    }
+    if (ativo === false && alvo.papel === 'admin') {
+      const outrosAdmins = await dbGet("SELECT COUNT(*)::int AS total FROM usuarios WHERE papel = 'admin' AND ativo = true AND id <> $1", [id]);
+      if (outrosAdmins.total === 0) {
+        return res.status(400).json({ erro: 'Não é possível desativar o último administrador ativo do sistema.' });
+      }
     }
 
     const result = await pool.query(
@@ -557,6 +587,9 @@ app.patch('/api/admin/usuarios/:id/status', autenticar, somenteAdmin, async (req
 app.patch('/api/admin/usuarios/:id/papel', autenticar, somenteAdmin, async (req, res) => {
   try {
     const { id } = req.params;
+    if (!idValido(id)) {
+      return res.status(404).json({ erro: 'Usuário não encontrado' });
+    }
     const { papel } = req.body || {};
 
     if (!['usuario', 'admin'].includes(papel)) {
@@ -566,6 +599,16 @@ app.patch('/api/admin/usuarios/:id/papel', autenticar, somenteAdmin, async (req,
     const alvo = await dbGet('SELECT id, nome, email, papel, ativo FROM usuarios WHERE id = $1', [id]);
     if (!alvo) {
       return res.status(404).json({ erro: 'Usuário não encontrado' });
+    }
+
+    if (papel === 'usuario' && alvo.papel === 'admin') {
+      if (Number(id) === Number(req.usuario.id)) {
+        return res.status(400).json({ erro: 'Você não pode rebaixar sua própria conta de administrador.' });
+      }
+      const outrosAdmins = await dbGet("SELECT COUNT(*)::int AS total FROM usuarios WHERE papel = 'admin' AND ativo = true AND id <> $1", [id]);
+      if (outrosAdmins.total === 0) {
+        return res.status(400).json({ erro: 'Não é possível rebaixar o último administrador ativo do sistema.' });
+      }
     }
 
     const result = await pool.query(

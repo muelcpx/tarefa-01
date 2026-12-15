@@ -7,6 +7,8 @@
 'use strict';
 
 var API_URL = '/api/tarefas';
+var TOKEN_KEY = 'kanban-token';
+var USUARIO_KEY = 'kanban-usuario';
 
 var COLUNAS = [
   { status: 'a_fazer', titulo: 'A Fazer' },
@@ -25,8 +27,14 @@ var STATUS_LABELS = {
 };
 
 var tarefas = [];
+var todasTarefas = [];
 var draggedId = null;
-var filtros = { busca: '', prioridade: '', categoria: '', somenteAtrasadas: false };
+var filtros = { busca: '', prioridade: '', categoria: '', status: '', dataInicio: '', dataFim: '', somenteAtrasadas: false };
+var usuarioAtual = null;
+var adminUsuarios = [];
+var categoriasConhecidas = [];
+var carregamentoSeq = 0;
+var encerrandoSessao = false;
 
 function $(seletor, raiz) { return (raiz || document).querySelector(seletor); }
 
@@ -78,7 +86,221 @@ function montarPayload(tarefa) {
     status: tarefa.status
   };
 }
-/*__NEXT__*/
+/* ---------- Sessão e API autenticada ---------- */
+function getToken() {
+  try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (e) { return ''; }
+}
+function salvarSessao(token, usuario) {
+  try {
+    if (token) localStorage.setItem(TOKEN_KEY, token);
+    if (usuario) localStorage.setItem(USUARIO_KEY, JSON.stringify(usuario));
+  } catch (e) { /* armazenamento indisponível */ }
+}
+function limparSessao() {
+  try { localStorage.removeItem(TOKEN_KEY); localStorage.removeItem(USUARIO_KEY); } catch (e) { /* noop */ }
+}
+function usuarioSalvo() {
+  try {
+    var bruto = localStorage.getItem(USUARIO_KEY);
+    return bruto ? JSON.parse(bruto) : null;
+  } catch (e) { return null; }
+}
+function inicialUsuario(nome) {
+  var texto = String(nome || '?').trim();
+  return texto ? texto.charAt(0).toUpperCase() : '?';
+}
+function papelLabel(papel) { return papel === 'admin' ? 'Administrador' : 'Usuário'; }
+
+function exibirTela(nome) {
+  var appShell = $('#appShell');
+  var authScreen = $('#authScreen');
+  var adminView = $('#adminView');
+  var configView = $('#configView');
+  var boardView = $('#boardView');
+  if (appShell) appShell.style.display = nome === 'auth' ? 'none' : '';
+  if (authScreen) authScreen.style.display = nome === 'auth' ? '' : 'none';
+  if (adminView) adminView.style.display = nome === 'admin' ? '' : 'none';
+  if (configView) configView.style.display = nome === 'config' ? '' : 'none';
+  if (boardView) boardView.style.display = nome === 'board' ? '' : 'none';
+  document.querySelectorAll('[data-nav]').forEach(function (item) {
+    var alvo = item.getAttribute('data-nav');
+    item.classList.toggle('active', (nome === 'board' && alvo === 'board') || (nome === 'config' && alvo === 'config'));
+  });
+  var titulo = $('#pageTitle');
+  if (titulo) titulo.textContent = nome === 'config' ? 'Configurações' : nome === 'admin' ? 'Painel Admin' : 'Quadro Kanban';
+}
+
+function encerrarSessao(mensagem) {
+  if (encerrandoSessao) return;
+  encerrandoSessao = true;
+  usuarioAtual = null;
+  tarefas = [];
+  todasTarefas = [];
+  limparSessao();
+  exibirTela('auth');
+  encerrandoSessao = false;
+  if (mensagem) mostrarToast(mensagem, 'warning');
+}
+
+function atualizarCabecalhoUsuario() {
+  document.querySelectorAll('.user-initial').forEach(function (el) { el.textContent = usuarioAtual ? inicialUsuario(usuarioAtual.nome) : '?'; });
+  document.querySelectorAll('.user-name-text').forEach(function (el) { el.textContent = usuarioAtual ? (usuarioAtual.nome || '') : ''; });
+  document.querySelectorAll('.user-role-text').forEach(function (el) { el.textContent = usuarioAtual ? papelLabel(usuarioAtual.papel) : ''; });
+  var nomeConfig = $('#cfgNomeAtual');
+  var emailConfig = $('#cfgEmailAtual');
+  var nomeInput = $('#cfgNomeCompleto');
+  var emailInput = $('#cfgEmail');
+  if (usuarioAtual) {
+    if (nomeConfig) nomeConfig.textContent = usuarioAtual.nome || '';
+    if (emailConfig) emailConfig.textContent = usuarioAtual.email || '';
+    if (nomeInput) nomeInput.value = usuarioAtual.nome || '';
+    if (emailInput) emailInput.value = usuarioAtual.email || '';
+  }
+  var secaoAdmin = $('#secaoAdministracao');
+  if (secaoAdmin) secaoAdmin.style.display = usuarioAtual && usuarioAtual.papel === 'admin' ? '' : 'none';
+}
+
+async function apiRequest(caminho, opcoes) {
+  opcoes = opcoes || {};
+  var headers = {};
+  var token = getToken();
+  if (token) headers.Authorization = 'Bearer ' + token;
+  if (opcoes.body) headers['Content-Type'] = 'application/json';
+  var resposta = await fetch(caminho, {
+    method: opcoes.method || 'GET',
+    headers: headers,
+    body: opcoes.body ? JSON.stringify(opcoes.body) : undefined
+  });
+  var corpo = {};
+  try { corpo = await resposta.json(); } catch (e) { corpo = {}; }
+  if (resposta.status === 401 && opcoes.semEncerrarSessao) {
+    var erroLogin = new Error((corpo && corpo.erro) || 'Credenciais inválidas');
+    erroLogin.status = 401;
+    erroLogin.body = corpo;
+    throw erroLogin;
+  }
+  if (resposta.status === 401) {
+    encerrarSessao('Sua sessão expirou. Faça login novamente.');
+    var erro401 = new Error('Não autorizado');
+    erro401.status = 401;
+    throw erro401;
+  }
+  if (resposta.status === 403 && /desativad/i.test(String(corpo.erro || ''))) {
+    encerrarSessao('Sua conta foi desativada. Acesso encerrado.');
+    var erro403 = new Error('Conta desativada');
+    erro403.status = 403;
+    throw erro403;
+  }
+  return { status: resposta.status, ok: resposta.ok, body: corpo };
+}
+function mostrarErroAuth(mensagem) {
+  var el = $('#authError');
+  if (!el) return;
+  el.textContent = mensagem || '';
+  el.style.display = mensagem ? '' : 'none';
+}
+function definirCarregandoAuth(carregando) {
+  var btn = $('#btnAuthSubmit');
+  if (!btn) return;
+  btn.disabled = carregando;
+  var texto = $('.btn-text', btn);
+  var loading = $('.btn-loading', btn);
+  if (texto) texto.style.display = carregando ? 'none' : '';
+  if (loading) loading.style.display = carregando ? 'inline-flex' : 'none';
+}
+function alternarModoAuth(modo) {
+  var form = $('#authForm');
+  var titulo = $('#authTitle');
+  var subtitulo = $('#authSubtitle');
+  var campoNome = $('#authNomeGroup');
+  var btn = $('#btnAuthSubmit');
+  var link = $('#authSwitchText');
+  if (form) form.setAttribute('data-mode', modo);
+  if (titulo) titulo.textContent = modo === 'cadastro' ? 'Criar sua conta' : 'Bem-vindo de volta';
+  if (subtitulo) subtitulo.textContent = modo === 'cadastro' ? 'Cadastre-se para organizar suas tarefas.' : 'Entre para continuar no seu quadro.';
+  if (campoNome) campoNome.style.display = modo === 'cadastro' ? '' : 'none';
+  if (btn) {
+    var t = $('.btn-text', btn);
+    if (t) t.textContent = modo === 'cadastro' ? 'Criar conta' : 'Entrar';
+  }
+  if (link) link.innerHTML = modo === 'cadastro'
+    ? 'Já tem uma conta? <button type="button" class="link-button" data-auth-mode="login">Entrar</button>'
+    : 'Ainda não tem conta? <button type="button" class="link-button" data-auth-mode="cadastro">Criar conta</button>';
+  mostrarErroAuth('');
+}
+
+async function aoSubmeterAuth(evento) {
+  evento.preventDefault();
+  var form = $('#authForm');
+  var modo = form && form.getAttribute('data-mode') === 'cadastro' ? 'cadastro' : 'login';
+  var nomeEl = $('#authNome');
+  var nome = nomeEl ? nomeEl.value.trim() : '';
+  var email = $('#authEmail').value.trim();
+  var senha = $('#authSenha').value;
+  if (modo === 'cadastro' && !nome) { mostrarErroAuth('Informe seu nome.'); return; }
+  if (!email || !senha) { mostrarErroAuth('Informe e-mail e senha.'); return; }
+  definirCarregandoAuth(true);
+  mostrarErroAuth('');
+  try {
+    var caminho = modo === 'cadastro' ? '/api/auth/cadastro' : '/api/auth/login';
+    var dados = modo === 'cadastro' ? { nome: nome, email: email, senha: senha } : { email: email, senha: senha };
+    var resultado = await apiRequest(caminho, { method: 'POST', body: dados, semEncerrarSessao: true });
+    if (!resultado.ok || !resultado.body.token) {
+      var msg = (resultado.body.erros && resultado.body.erros.join('. ')) || resultado.body.erro || 'Não foi possível concluir. Tente novamente.';
+      mostrarErroAuth(msg);
+      return;
+    }
+    salvarSessao(resultado.body.token, resultado.body.usuario);
+    usuarioAtual = resultado.body.usuario;
+    await iniciarAreaLogada();
+    mostrarToast(modo === 'cadastro' ? 'Conta criada com sucesso!' : 'Login realizado com sucesso!', 'success');
+  } catch (erro) {
+    if (erro.status === 401) {
+      mostrarErroAuth((erro.body && erro.body.erro) || erro.message || 'Credenciais inválidas. Verifique e-mail e senha.');
+    } else if (erro.status !== 403) {
+      mostrarErroAuth(erro.message || 'Erro de conexão. Tente novamente.');
+    }
+  } finally {
+    definirCarregandoAuth(false);
+  }
+}
+
+async function validarSessaoInicial() {
+  var token = getToken();
+  if (!token) { exibirTela('auth'); return false; }
+  usuarioAtual = usuarioSalvo();
+  try {
+    var resultado = await apiRequest('/api/auth/me');
+    if (!resultado.ok || !resultado.body.usuario) { exibirTela('auth'); return false; }
+    usuarioAtual = resultado.body.usuario;
+    salvarSessao(token, usuarioAtual);
+    await iniciarAreaLogada();
+    return true;
+  } catch (erro) {
+    exibirTela('auth');
+    return false;
+  }
+}
+
+async function iniciarAreaLogada() {
+  atualizarCabecalhoUsuario();
+  exibirTela('board');
+  montarColunas();
+  montarBarraFiltros();
+  aplicarAcoesCards();
+  await carregarTarefas(true);
+}
+
+async function salvarPerfil(dados) {
+  return apiRequest('/api/auth/perfil', { method: 'PUT', body: dados });
+}
+function aplicarUsuarioAtualizado(resultado) {
+  if (resultado && resultado.body && resultado.body.usuario) {
+    usuarioAtual = resultado.body.usuario;
+    if (resultado.body.token) salvarSessao(resultado.body.token, usuarioAtual);
+    atualizarCabecalhoUsuario();
+  }
+}
 /* ---------- Ícones SVG ---------- */
 function svgIcon(corpo) {
   return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + corpo + '</svg>';
@@ -143,16 +365,55 @@ function montarColunas() {
   });
 }
 
-/* Filtros respeitam: busca (título/descrição/categoria), prioridade, categoria e "somente atrasadas" */
+/* Filtros locais: busca, prioridade, categoria, status, intervalo de prazos e atrasadas */
 function tarefaPassaNosFiltros(tarefa) {
   if (filtros.somenteAtrasadas && !isAtrasada(tarefa)) return false;
+  if (filtros.status && tarefa.status !== filtros.status) return false;
   if (filtros.prioridade && (tarefa.prioridade || 'media') !== filtros.prioridade) return false;
   if (filtros.categoria && normalizarTexto(tarefa.categoria) !== normalizarTexto(filtros.categoria)) return false;
+  var prazo = prazoISO(tarefa);
+  if (filtros.dataInicio && (!prazo || prazo < filtros.dataInicio)) return false;
+  if (filtros.dataFim && (!prazo || prazo > filtros.dataFim)) return false;
   if (filtros.busca) {
     var texto = normalizarTexto(tarefa.titulo + ' ' + (tarefa.descricao || '') + ' ' + (tarefa.categoria || ''));
     if (texto.indexOf(normalizarTexto(filtros.busca)) === -1) return false;
   }
   return true;
+}
+
+function montarQueryFiltrosBackend() {
+  var partes = [];
+  if (filtros.status) partes.push('status=' + encodeURIComponent(filtros.status));
+  if (filtros.prioridade) partes.push('prioridade=' + encodeURIComponent(filtros.prioridade));
+  if (filtros.categoria) partes.push('categoria=' + encodeURIComponent(filtros.categoria));
+  if (filtros.busca) partes.push('busca=' + encodeURIComponent(filtros.busca));
+  if (filtros.dataInicio) partes.push('data_inicio=' + encodeURIComponent(filtros.dataInicio));
+  if (filtros.dataFim) partes.push('data_fim=' + encodeURIComponent(filtros.dataFim));
+  return partes.length ? '?' + partes.join('&') : '';
+}
+
+function atualizarContadorFiltros() {
+  var el = $('#filtroContador');
+  if (!el) return;
+  var ativos = 0;
+  if (filtros.busca) ativos++;
+  if (filtros.status) ativos++;
+  if (filtros.prioridade) ativos++;
+  if (filtros.categoria) ativos++;
+  if (filtros.dataInicio || filtros.dataFim) ativos++;
+  if (filtros.somenteAtrasadas) ativos++;
+  el.textContent = ativos ? (tarefas.length + ' tarefa(s) exibida(s) · ' + ativos + ' filtro(s) ativo(s)') : (tarefas.length + ' tarefa(s) exibida(s)');
+}
+
+function aplicarFiltrosLocais() {
+  var filtradas = todasTarefas.filter(tarefaPassaNosFiltros);
+  tarefas = filtradas;
+  renderizar();
+}
+
+function agendarCarregamentoComFiltros() {
+  if (agendarCarregamentoComFiltros._timer) clearTimeout(agendarCarregamentoComFiltros._timer);
+  agendarCarregamentoComFiltros._timer = setTimeout(function () { carregarTarefas(false); }, 250);
 }
 /*__NEXT3__*/
 /* ---------- Renderização ---------- */
@@ -251,56 +512,57 @@ function renderizar() {
 }
 /*__NEXT4__*/
 /* ---------- API ---------- */
-async function carregarTarefas() {
-  mostrarLoading(true);
+function sincronizarListasLocais() {
+  tarefas = todasTarefas.filter(tarefaPassaNosFiltros);
+  renderizar();
+  popularCategorias();
+  atualizarContadorFiltros();
+}
+
+async function carregarTarefas(mostrarCarregando) {
+  var sequencia = ++carregamentoSeq;
+  if (mostrarCarregando !== false) mostrarLoading(true);
   try {
-    var resposta = await fetch(API_URL);
-    if (!resposta.ok) throw new Error('Erro ao carregar tarefas (HTTP ' + resposta.status + ')');
-    var dados = await resposta.json();
-    tarefas = Array.isArray(dados) ? dados : [];
-    renderizar();
-    popularCategorias();
+    var resultado = await apiRequest(API_URL + montarQueryFiltrosBackend());
+    if (sequencia !== carregamentoSeq) return;
+    if (!resultado.ok) throw new Error('Erro ao carregar tarefas (HTTP ' + resultado.status + ')');
+    todasTarefas = Array.isArray(resultado.body) ? resultado.body : [];
+    sincronizarListasLocais();
   } catch (erro) {
+    if (sequencia !== carregamentoSeq) return;
+    if (erro.status === 401 || erro.status === 403) return;
     console.error(erro);
     mostrarToast('Não foi possível carregar as tarefas. Tente novamente.', 'error');
   } finally {
-    mostrarLoading(false);
+    if (sequencia === carregamentoSeq && mostrarCarregando !== false) mostrarLoading(false);
   }
 }
 
 async function criarTarefa(dados) {
-  var resposta = await fetch(API_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(dados)
-  });
-  var corpo = await resposta.json().catch(function () { return {}; });
-  if (!resposta.ok) {
-    var msgCriar = (corpo.erros && corpo.erros.join('. ')) || corpo.erro || 'Erro ao criar a tarefa.';
+  var resultado = await apiRequest(API_URL, { method: 'POST', body: dados });
+  if (!resultado.ok) {
+    var msgCriar = (resultado.body.erros && resultado.body.erros.join('. ')) || resultado.body.erro || 'Erro ao criar a tarefa.';
     throw new Error(msgCriar);
   }
-  tarefas.push(corpo);
-  renderizar();
-  popularCategorias();
+  var corpo = resultado.body;
+  todasTarefas.push(corpo);
+  sincronizarListasLocais();
   return corpo;
 }
 
 async function atualizarTarefa(id, dados) {
-  var resposta = await fetch(API_URL + '/' + id, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(dados)
-  });
-  var corpo = await resposta.json().catch(function () { return {}; });
-  if (!resposta.ok) {
-    var msgAtualizar = (corpo.erros && corpo.erros.join('. ')) || corpo.erro || 'Erro ao atualizar a tarefa.';
+  var resultado = await apiRequest(API_URL + '/' + id, { method: 'PUT', body: dados });
+  if (!resultado.ok) {
+    var msgAtualizar = (resultado.body.erros && resultado.body.erros.join('. ')) || resultado.body.erro || 'Erro ao atualizar a tarefa.';
     throw new Error(msgAtualizar);
   }
-  for (var i = 0; i < tarefas.length; i++) {
-    if (String(tarefas[i].id) === String(id)) { tarefas[i] = corpo; break; }
+  var corpo = resultado.body;
+  var achouCompleta = false;
+  for (var i = 0; i < todasTarefas.length; i++) {
+    if (String(todasTarefas[i].id) === String(id)) { todasTarefas[i] = corpo; achouCompleta = true; break; }
   }
-  renderizar();
-  popularCategorias();
+  if (!achouCompleta) todasTarefas.push(corpo);
+  sincronizarListasLocais();
   return corpo;
 }
 
@@ -324,11 +586,10 @@ async function mudarStatus(id, novoStatus, silencioso) {
 }
 
 async function excluirTarefa(id) {
-  var resposta = await fetch(API_URL + '/' + id, { method: 'DELETE' });
-  if (!resposta.ok) throw new Error('Erro ao excluir a tarefa.');
-  tarefas = tarefas.filter(function (t) { return String(t.id) !== String(id); });
-  renderizar();
-  popularCategorias();
+  var resultado = await apiRequest(API_URL + '/' + id, { method: 'DELETE' });
+  if (!resultado.ok) throw new Error('Erro ao excluir a tarefa.');
+  todasTarefas = todasTarefas.filter(function (t) { return String(t.id) !== String(id); });
+  sincronizarListasLocais();
 }
 /*__NEXT5__*/
 /* ---------- Modal ---------- */
@@ -494,92 +755,102 @@ function aplicarAcoesCards() {
   });
 }
 /*__NEXT7__*/
-/* ---------- Barra de pesquisa e filtros (criada pelo app.js) ---------- */
+/* ---------- Barra de pesquisa e filtros ---------- */
 function montarBarraFiltros() {
-  var stats = $('#statsBar');
-  var board = $('#kanbanBoard');
-  if (!stats || !board || $('#barraFiltros')) return;
-
-  var estilo = document.createElement('style');
-  estilo.id = 'barraFiltrosEstilo';
-  estilo.textContent =
-    '#barraFiltros{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:0 0 18px}' +
-    '#barraFiltros .bf-busca{position:relative;flex:2 1 260px;min-width:220px}' +
-    '#barraFiltros .bf-busca svg{position:absolute;left:12px;top:50%;transform:translateY(-50%);width:16px;height:16px;color:var(--text-faint);pointer-events:none}' +
-    '#barraFiltros input[type="search"],#barraFiltros select{width:100%;padding:10px 12px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-xs);font-size:14px;color:var(--text);transition:border-color var(--transition),box-shadow var(--transition)}' +
-    '#barraFiltros input[type="search"]{padding-left:36px}' +
-    '#barraFiltros select{appearance:none;-webkit-appearance:none;padding-right:34px;cursor:pointer;background-image:url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%2716%27 height=%2716%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27%2364748b%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Cpolyline points=%276 9 12 15 18 9%27/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 10px center}' +
-    '#barraFiltros input[type="search"]:hover,#barraFiltros select:hover{border-color:var(--border-strong)}' +
-    '#barraFiltros input[type="search"]:focus,#barraFiltros select:focus{border-color:var(--primary);box-shadow:0 0 0 3px var(--primary-ring);outline:none}' +
-    '#barraFiltros .bf-grupo{flex:1 1 160px;min-width:150px}' +
-    '#barraFiltros .bf-check{display:inline-flex;align-items:center;gap:8px;font-size:13.5px;font-weight:600;color:var(--text-muted);cursor:pointer;user-select:none}' +
-    '#barraFiltros .bf-limpar{flex:0 0 auto}' +
-    '#barraFiltros .bf-contador{flex-basis:100%;font-size:12.5px;color:var(--text-faint);margin:0}';
-  document.head.appendChild(estilo);
+  if ($('#barraFiltros')) return;
+  var boardView = $('#boardView');
+  if (!boardView) return;
 
   var barra = document.createElement('div');
   barra.id = 'barraFiltros';
+  barra.className = 'filters-bar';
   barra.innerHTML =
     '<div class="bf-busca">' + ICON_BUSCA +
     '<input type="search" id="filtroBusca" placeholder="Pesquisar por título, descrição ou categoria..." aria-label="Pesquisar tarefas">' +
     '</div>' +
-    '<div class="bf-grupo">' +
+    '<div class="bf-field"><label for="filtroStatus">Status</label>' +
+    '<select id="filtroStatus" aria-label="Filtrar por status">' +
+    '<option value="">Todos os status</option>' +
+    '<option value="a_fazer">A Fazer</option>' +
+    '<option value="em_desenvolvimento">Em Desenvolvimento</option>' +
+    '<option value="em_revisao">Em Revisão</option>' +
+    '<option value="concluido">Concluído</option>' +
+    '</select></div>' +
+    '<div class="bf-field"><label for="filtroPrioridade">Prioridade</label>' +
     '<select id="filtroPrioridade" aria-label="Filtrar por prioridade">' +
     '<option value="">Todas as prioridades</option>' +
     '<option value="baixa">Baixa</option>' +
     '<option value="media">Média</option>' +
     '<option value="alta">Alta</option>' +
     '<option value="urgente">Urgente</option>' +
-    '</select>' +
-    '</div>' +
-    '<div class="bf-grupo">' +
+    '</select></div>' +
+    '<div class="bf-field"><label for="filtroCategoria">Categoria</label>' +
     '<select id="filtroCategoria" aria-label="Filtrar por categoria">' +
     '<option value="">Todas as categorias</option>' +
-    '</select>' +
-    '</div>' +
-    '<label class="bf-check">' +
-    '<input type="checkbox" id="filtroAtrasadas"> Somente atrasadas' +
-    '</label>' +
+    '</select></div>' +
+    '<div class="bf-field bf-datas"><span class="bf-label">Intervalo de datas</span>' +
+    '<div class="bf-datas-inputs">' +
+    '<input type="date" id="filtroDataInicio" aria-label="Data inicial">' +
+    '<span aria-hidden="true">–</span>' +
+    '<input type="date" id="filtroDataFim" aria-label="Data final">' +
+    '</div></div>' +
+    '<label class="bf-check"><input type="checkbox" id="filtroAtrasadas"> Somente atrasadas</label>' +
     '<button type="button" class="btn btn-secondary bf-limpar" id="filtroLimpar">Limpar filtros</button>' +
     '<p class="bf-contador" id="filtroContador" aria-live="polite"></p>';
 
-  stats.parentNode.insertBefore(barra, board);
+  boardView.insertBefore(barra, $('#kanbanBoard'));
 
   $('#filtroBusca').addEventListener('input', function () {
     filtros.busca = this.value;
-    renderizar();
+    agendarCarregamentoComFiltros();
+  });
+  $('#filtroStatus').addEventListener('change', function () {
+    filtros.status = this.value || '';
+    agendarCarregamentoComFiltros();
   });
   $('#filtroPrioridade').addEventListener('change', function () {
     filtros.prioridade = this.value || '';
-    renderizar();
+    agendarCarregamentoComFiltros();
   });
   $('#filtroCategoria').addEventListener('change', function () {
     filtros.categoria = this.value || '';
-    renderizar();
+    agendarCarregamentoComFiltros();
+  });
+  $('#filtroDataInicio').addEventListener('change', function () {
+    filtros.dataInicio = this.value || '';
+    agendarCarregamentoComFiltros();
+  });
+  $('#filtroDataFim').addEventListener('change', function () {
+    filtros.dataFim = this.value || '';
+    agendarCarregamentoComFiltros();
   });
   $('#filtroAtrasadas').addEventListener('change', function () {
     filtros.somenteAtrasadas = this.checked;
-    renderizar();
+    aplicarFiltrosLocais();
   });
   $('#filtroLimpar').addEventListener('click', function () {
-    filtros = { busca: '', prioridade: '', categoria: '', somenteAtrasadas: false };
+    filtros = { busca: '', prioridade: '', categoria: '', status: '', dataInicio: '', dataFim: '', somenteAtrasadas: false };
     $('#filtroBusca').value = '';
+    $('#filtroStatus').value = '';
     $('#filtroPrioridade').value = '';
     $('#filtroCategoria').value = '';
+    $('#filtroDataInicio').value = '';
+    $('#filtroDataFim').value = '';
     $('#filtroAtrasadas').checked = false;
-    renderizar();
+    carregarTarefas(false);
   });
 }
 
 function popularCategorias() {
   var select = $('#filtroCategoria');
   var datalist = $('#categoriasList');
-  var lista = [];
-  tarefas.forEach(function (t) {
+  var lista = categoriasConhecidas.slice();
+  todasTarefas.forEach(function (t) {
     var cat = (t.categoria || '').trim();
     if (cat && lista.indexOf(cat) === -1) lista.push(cat);
   });
   lista.sort(function (a, b) { return a.localeCompare(b, 'pt-BR'); });
+  categoriasConhecidas = lista.slice();
   if (select) {
     var atual = select.value || filtros.categoria || '';
     select.innerHTML = '<option value="">Todas as categorias</option>' +
@@ -595,7 +866,158 @@ function popularCategorias() {
   }
 }
 /*__NEXT8__*/
-/* ---------- Tema claro/escuro ---------- */
+/* ---------- Navegação e Configurações ---------- */
+function abrirBoard() {
+  atualizarCabecalhoUsuario();
+  exibirTela('board');
+}
+function abrirConfiguracoes() {
+  atualizarCabecalhoUsuario();
+  exibirTela('config');
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+function voltarConfiguracoes() {
+  exibirTela('config');
+}
+
+async function salvarConta(evento) {
+  evento.preventDefault();
+  var nome = $('#cfgNomeCompleto').value.trim();
+  var email = $('#cfgEmail').value.trim();
+  if (!nome || !email) { mostrarToast('Nome e e-mail são obrigatórios.', 'warning'); return; }
+  try {
+    var resultado = await salvarPerfil({ nome: nome, email: email });
+    if (!resultado.ok) {
+      mostrarToast(resultado.body.erro || 'Não foi possível salvar a conta.', 'error');
+      return;
+    }
+    aplicarUsuarioAtualizado(resultado);
+    mostrarToast('Conta atualizada com sucesso!', 'success');
+  } catch (erro) {
+    if (erro.status !== 401 && erro.status !== 403) mostrarToast('Erro ao salvar a conta.', 'error');
+  }
+}
+
+async function salvarSenha(evento) {
+  evento.preventDefault();
+  var nova = $('#cfgNovaSenha').value;
+  var confirmar = $('#cfgConfirmarSenha').value;
+  if (!nova || nova.length < 6) { mostrarToast('A nova senha deve ter pelo menos 6 caracteres.', 'warning'); return; }
+  if (nova !== confirmar) { mostrarToast('As senhas não conferem.', 'warning'); return; }
+  try {
+    var resultado = await salvarPerfil({ senha: nova });
+    if (!resultado.ok) {
+      mostrarToast(resultado.body.erro || 'Não foi possível trocar a senha.', 'error');
+      return;
+    }
+    aplicarUsuarioAtualizado(resultado);
+    $('#cfgNovaSenha').value = '';
+    $('#cfgConfirmarSenha').value = '';
+    mostrarToast('Senha trocada com sucesso!', 'success');
+  } catch (erro) {
+    if (erro.status !== 401 && erro.status !== 403) mostrarToast('Erro ao trocar a senha.', 'error');
+  }
+}
+
+function sairDaConta() {
+  encerrarSessao('Você saiu da conta.');
+  var form = $('#authForm');
+  if (form) form.reset();
+}
+/* ---------- Painel Admin ---------- */
+function abrirAdmin() {
+  if (!usuarioAtual || usuarioAtual.papel !== 'admin') {
+    mostrarToast('Acesso negado. Apenas administradores.', 'error');
+    return;
+  }
+  exibirTela('admin');
+  carregarAdmin();
+}
+
+async function carregarAdmin() {
+  var erroEl = $('#adminError');
+  if (erroEl) { erroEl.textContent = ''; erroEl.style.display = 'none'; }
+  try {
+    var resumoReq = apiRequest('/api/admin/resumo');
+    var usuariosReq = apiRequest('/api/admin/usuarios');
+    var resumo = await resumoReq;
+    var usuarios = await usuariosReq;
+    if (resumo.ok) {
+      var t1 = $('#adminTotalUsuarios'); if (t1) t1.textContent = resumo.body.total_usuarios;
+      var t2 = $('#adminUsuariosAtivos'); if (t2) t2.textContent = resumo.body.usuarios_ativos;
+      var t3 = $('#adminTotalTarefas'); if (t3) t3.textContent = resumo.body.total_tarefas;
+    }
+    if (!usuarios.ok) throw new Error((usuarios.body && usuarios.body.erro) || 'Erro ao carregar usuários.');
+    adminUsuarios = Array.isArray(usuarios.body) ? usuarios.body : [];
+    renderizarUsuariosAdmin();
+  } catch (erro) {
+    if (erro.status === 403 && /desativad/i.test(String((erro && erro.message) || ''))) return;
+    if (erro.status === 401) return;
+    console.error(erro);
+    if (erroEl) { erroEl.textContent = 'Não foi possível carregar o painel admin. Tente novamente.'; erroEl.style.display = ''; }
+  }
+}
+
+function renderizarUsuariosAdmin() {
+  var tbody = $('#tabelaAdminUsuarios');
+  if (!tbody) return;
+  tbody.innerHTML = '';
+  adminUsuarios.forEach(function (u) {
+    var tr = document.createElement('tr');
+    var ativo = u.ativo !== false;
+    var ehAtual = usuarioAtual && String(u.id) === String(usuarioAtual.id);
+    var statusCls = ativo ? 'status-ativo' : 'status-desativado';
+    var statusTxt = ativo ? 'Ativo' : 'Desativado';
+    var papelCls = u.papel === 'admin' ? 'papel-admin' : 'papel-usuario';
+    tr.innerHTML =
+      '<td><div class="admin-user-cell"><span class="avatar avatar-sm">' + escapeHTML(inicialUsuario(u.nome)) + '</span>' +
+      '<span><strong>' + escapeHTML(u.nome || '') + '</strong>' + (ehAtual ? ' <span class="badge-voce">Você</span>' : '') + '<br><small>' + escapeHTML(u.email || '') + '</small></span></div></td>' +
+      '<td><span class="status-pill ' + statusCls + '">' + statusTxt + '</span></td>' +
+      '<td><span class="papel-pill ' + papelCls + '">' + escapeHTML(papelLabel(u.papel)) + '</span></td>' +
+      '<td><div class="admin-actions">' +
+      '<button type="button" class="btn btn-secondary btn-sm" data-admin-acao="status" data-id="' + u.id + '" data-ativo="' + (ativo ? 'true' : 'false') + '">' + (ativo ? 'Desativar' : 'Ativar') + '</button>' +
+      '<button type="button" class="btn btn-secondary btn-sm" data-admin-acao="papel" data-id="' + u.id + '" data-papel="' + escapeHTML(u.papel || 'usuario') + '">' + (u.papel === 'admin' ? 'Tornar usuário' : 'Tornar admin') + '</button>' +
+      '</div></td>';
+    tbody.appendChild(tr);
+  });
+  if (!adminUsuarios.length) {
+    tbody.innerHTML = '<tr><td colspan="4" class="admin-empty">Nenhum usuário encontrado.</td></tr>';
+  }
+}
+
+async function aoClicarAcaoAdmin(evento) {
+  var botao = evento.target.closest('[data-admin-acao]');
+  if (!botao) return;
+  evento.preventDefault();
+  var acao = botao.getAttribute('data-admin-acao');
+  var id = botao.getAttribute('data-id');
+  botao.disabled = true;
+  try {
+    var resultado;
+    if (acao === 'status') {
+      var ativoAtual = botao.getAttribute('data-ativo') === 'true';
+      resultado = await apiRequest('/api/admin/usuarios/' + id + '/status', { method: 'PATCH', body: { ativo: !ativoAtual } });
+    } else {
+      var papelAtual = botao.getAttribute('data-papel');
+      var novoPapel = papelAtual === 'admin' ? 'usuario' : 'admin';
+      resultado = await apiRequest('/api/admin/usuarios/' + id + '/papel', { method: 'PATCH', body: { papel: novoPapel } });
+    }
+    if (!resultado.ok) {
+      mostrarToast((resultado.body && resultado.body.erro) || 'Não foi possível concluir a ação.', 'error');
+      return;
+    }
+    mostrarToast(resultado.body.mensagem || 'Usuário atualizado com sucesso!', 'success');
+    if (resultado.body.usuario && usuarioAtual && String(resultado.body.usuario.id) === String(usuarioAtual.id)) {
+      usuarioAtual = resultado.body.usuario;
+      atualizarCabecalhoUsuario();
+    }
+    await carregarAdmin();
+  } catch (erro) {
+    if (erro.status !== 401 && erro.status !== 403) mostrarToast('Erro ao atualizar o usuário.', 'error');
+  } finally {
+    botao.disabled = false;
+  }
+}
 function aplicarTema(tema) {
   document.documentElement.setAttribute('data-theme', tema);
   try { localStorage.setItem('kanban-tema', tema); } catch (e) { /* armazenamento indisponível */ }
@@ -624,12 +1046,8 @@ function inicializarTema() {
 }
 
 /* ---------- Inicialização ---------- */
-function init() {
-  inicializarTema();
-  montarColunas();
-  montarBarraFiltros();
-  aplicarAcoesCards();
-
+async function init() {
+  aplicarTema('dark');
   var btnNova = $('#btnNovaTarefa');
   if (btnNova) btnNova.addEventListener('click', function () { abrirModal('criar', null); });
 
@@ -656,7 +1074,33 @@ function init() {
     }
   });
 
-  carregarTarefas();
+  var authForm = $('#authForm');
+  if (authForm) authForm.addEventListener('submit', aoSubmeterAuth);
+  document.addEventListener('click', function (evento) {
+    var modoBtn = evento.target.closest('[data-auth-mode]');
+    if (modoBtn) { alternarModoAuth(modoBtn.getAttribute('data-auth-mode')); return; }
+    var navBtn = evento.target.closest('[data-nav]');
+    if (navBtn) {
+      var alvo = navBtn.getAttribute('data-nav');
+      if (alvo === 'board') abrirBoard();
+      else if (alvo === 'config') abrirConfiguracoes();
+    }
+  });
+
+  var cfgConta = $('#cfgFormConta');
+  if (cfgConta) cfgConta.addEventListener('submit', salvarConta);
+  var cfgSenha = $('#cfgFormSenha');
+  if (cfgSenha) cfgSenha.addEventListener('submit', salvarSenha);
+  var btnLogout = $('#btnLogout');
+  if (btnLogout) btnLogout.addEventListener('click', sairDaConta);
+  var btnAbrirAdmin = $('#btnAbrirAdmin');
+  if (btnAbrirAdmin) btnAbrirAdmin.addEventListener('click', abrirAdmin);
+  var btnVoltar = $('#btnVoltarConfig');
+  if (btnVoltar) btnVoltar.addEventListener('click', voltarConfiguracoes);
+  var tbody = $('#tabelaAdminUsuarios');
+  if (tbody) tbody.addEventListener('click', aoClicarAcaoAdmin);
+
+  await validarSessaoInicial();
 }
 
 if (document.readyState === 'loading') {
