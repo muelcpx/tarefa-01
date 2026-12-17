@@ -257,6 +257,17 @@ test('erro 400 ao tentar trocar senha sem senhaAtual ou com senhaAtual errada', 
   assert.equal(r2.status, 400);
 });
 
+test('alterar senha com senha atual correta retorna 200', async () => {
+  const r = await req('PUT', '/api/auth/perfil', {
+    token: tokenA,
+    body: { senhaAtual: senhaA, novaSenha: 'NovaSenhaTeste@123' }
+  });
+  assert.equal(r.status, 200);
+  assert.ok(r.body.token);
+  assert.equal(r.body.usuario.email, emailA);
+  tokenA = r.body.token; // update token after password change
+});
+
 test('erro 401 ao usar token antigo apos logout', async () => {
   // fazer logout
   const rLogout = await req('POST', '/api/auth/logout', { token: tokenA });
@@ -286,3 +297,4 @@ test('erro 400 ao enviar e-mail invalido ou senha curta', async () => {
   const r5 = await req('PUT', '/api/auth/perfil', { token: novoToken, body: { email: 'invalido' } });
   assert.equal(r5.status, 400);
 });
+

@@ -151,7 +151,12 @@ const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '7d';
 
 function gerarToken(usuario) {
   return jwt.sign(
-    { id: usuario.id, email: usuario.email, papel: usuario.papel },
+    {
+      id: usuario.id,
+      email: usuario.email,
+      papel: usuario.papel,
+      token_version: usuario.token_version !== undefined && usuario.token_version !== null ? Number(usuario.token_version) : 0
+    },
     JWT_SECRET,
     { expiresIn: JWT_EXPIRES_IN }
   );
@@ -309,7 +314,7 @@ async function autenticar(req, res, next) {
     }
 
     const usuario = await dbGet(
-      'SELECT id, nome, email, papel, ativo, criado_em FROM usuarios WHERE id = $1',
+      'SELECT id, nome, email, papel, ativo, token_version, criado_em FROM usuarios WHERE id = $1',
       [payload.id]
     );
     if (!usuario) {
@@ -320,6 +325,13 @@ async function autenticar(req, res, next) {
       req.usuario = usuario;
       await registrarLogErro(req, 'Usuário desativado tentou acessar (403)');
       return res.status(403).json({ erro: 'Usuário desativado. Acesso negado.' });
+    }
+
+    const tokenVer = payload.token_version !== undefined ? Number(payload.token_version) : 0;
+    const dbVer = usuario.token_version !== undefined && usuario.token_version !== null ? Number(usuario.token_version) : 0;
+    if (tokenVer !== dbVer) {
+      await registrarLogErro(req, 'Token revogado por versão (401)', { usuarioId: payload.id });
+      return res.status(401).json({ erro: 'Token inválido ou expirado.' });
     }
 
     req.usuario = usuario;
@@ -464,6 +476,21 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
   }
 });
 
+// POST /api/auth/logout - Realizar logout (incrementa token_version para invalidar o token)
+app.post('/api/auth/logout', autenticar, async (req, res) => {
+  try {
+    await pool.query(
+      'UPDATE usuarios SET token_version = token_version + 1 WHERE id = $1',
+      [req.usuario.id]
+    );
+    await registrarLogAcao(req, `Fez logout: ${req.usuario.nome} (${req.usuario.email})`, null);
+    return res.json({ mensagem: 'Logout realizado com sucesso' });
+  } catch (error) {
+    logError('Erro ao realizar logout:', error);
+    return res.status(500).json({ erro: 'Erro interno do servidor' });
+  }
+});
+
 // GET /api/auth/me - Dados do usuário autenticado
 app.get('/api/auth/me', autenticar, async (req, res) => {
   return res.json({ usuario: usuarioPublico(req.usuario) });
@@ -472,11 +499,13 @@ app.get('/api/auth/me', autenticar, async (req, res) => {
 // PUT /api/auth/perfil - Editar nome, e-mail e/ou senha do próprio usuário
 app.put('/api/auth/perfil', autenticar, async (req, res) => {
   try {
-    const { nome, email, senha } = req.body || {};
+    const { nome, email, senha, novaSenha, senhaAtual, currentPassword } = req.body || {};
     const usuarioAtual = req.usuario;
 
     const novoNome = nome !== undefined ? String(nome).trim() : usuarioAtual.nome;
     const novoEmail = email !== undefined ? String(email).trim().toLowerCase() : usuarioAtual.email;
+    const passNova = novaSenha !== undefined ? novaSenha : senha;
+    const passAtual = senhaAtual !== undefined ? senhaAtual : currentPassword;
 
     if (!novoNome) {
       return res.status(400).json({ erro: 'Nome é obrigatório' });
@@ -484,8 +513,21 @@ app.put('/api/auth/perfil', autenticar, async (req, res) => {
     if (!emailValido(novoEmail)) {
       return res.status(400).json({ erro: 'E-mail inválido' });
     }
-    if (senha !== undefined && senha !== null && String(senha).length < 6) {
-      return res.status(400).json({ erro: 'A senha deve ter pelo menos 6 caracteres' });
+
+    if (passNova !== undefined && passNova !== null && String(passNova) !== '') {
+      if (String(passNova).length < 6) {
+        return res.status(400).json({ erro: 'A senha deve ter pelo menos 6 caracteres' });
+      }
+      if (!passAtual) {
+        await registrarLogErro(req, 'Tentativa de alteração de senha sem informar a senha atual (400)', { usuarioId: usuarioAtual.id });
+        return res.status(400).json({ erro: 'Informe a senha atual para alterar a senha' });
+      }
+      const usuarioCompleto = await dbGet('SELECT senha_hash FROM usuarios WHERE id = $1', [usuarioAtual.id]);
+      const senhaConfere = await bcrypt.compare(String(passAtual), usuarioCompleto.senha_hash);
+      if (!senhaConfere) {
+        await registrarLogErro(req, 'Tentativa de alteração de senha com senha atual incorreta (400)', { usuarioId: usuarioAtual.id });
+        return res.status(400).json({ erro: 'A senha atual está incorreta' });
+      }
     }
 
     const emailEmUso = await dbGet(
@@ -498,17 +540,17 @@ app.put('/api/auth/perfil', autenticar, async (req, res) => {
     }
 
     let result;
-    if (senha) {
-      const senhaHash = await bcrypt.hash(String(senha), 10);
+    if (passNova !== undefined && passNova !== null && String(passNova) !== '') {
+      const senhaHash = await bcrypt.hash(String(passNova), 10);
       result = await pool.query(
-        `UPDATE usuarios SET nome = $1, email = $2, senha_hash = $3 WHERE id = $4
-         RETURNING id, nome, email, papel, ativo, criado_em`,
+        `UPDATE usuarios SET nome = $1, email = $2, senha_hash = $3, token_version = token_version + 1 WHERE id = $4
+         RETURNING id, nome, email, papel, ativo, token_version, criado_em`,
         [novoNome, novoEmail, senhaHash, usuarioAtual.id]
       );
     } else {
       result = await pool.query(
         `UPDATE usuarios SET nome = $1, email = $2 WHERE id = $3
-         RETURNING id, nome, email, papel, ativo, criado_em`,
+         RETURNING id, nome, email, papel, ativo, token_version, criado_em`,
         [novoNome, novoEmail, usuarioAtual.id]
       );
     }
@@ -517,7 +559,7 @@ app.put('/api/auth/perfil', autenticar, async (req, res) => {
     const campos = [];
     if (nome !== undefined && String(nome).trim() !== usuarioAtual.nome) campos.push('nome');
     if (email !== undefined && String(email).trim().toLowerCase() !== usuarioAtual.email) campos.push('e-mail');
-    if (senha) campos.push('senha');
+    if (passNova !== undefined && String(passNova) !== '') campos.push('senha');
     await registrarLogAcao(req, `Atualizou o perfil (${campos.length ? campos.join(', ') : 'sem alteracoes visiveis'})`, usuarioPublico(atualizado));
     return res.json({
       mensagem: 'Perfil atualizado com sucesso',
