@@ -428,8 +428,13 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
     const email = String((req.body && req.body.email) || '').trim().toLowerCase();
     const senha = (req.body && req.body.senha) || '';
 
-    if (!email || !senha) {
-      return res.status(400).json({ erro: 'E-mail e senha são obrigatórios' });
+    const erros = [];
+    if (!email) erros.push('E-mail é obrigatório');
+    else if (!emailValido(email)) erros.push('E-mail inválido');
+    if (!senha) erros.push('Senha é obrigatória');
+    else if (String(senha).length < 6) erros.push('A senha deve ter pelo menos 6 caracteres');
+    if (erros.length > 0) {
+      return res.status(400).json({ erros });
     }
 
     const usuario = await dbGet('SELECT * FROM usuarios WHERE email = $1', [email]);

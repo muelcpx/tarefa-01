@@ -241,3 +241,48 @@ test('excluir tarefa propria funciona e some da listagem', async () => {
   assert.ok(!lista.body.some((t) => t.id === idTarefaA));
   idTarefaA = null;
 });
+
+test('erro 400 ao tentar trocar senha sem senhaAtual ou com senhaAtual errada', async () => {
+  // sem senhaAtual
+  const r1 = await req('PUT', '/api/auth/perfil', {
+    token: tokenA,
+    body: { novaSenha: 'NovaSenha@123' }
+  });
+  assert.equal(r1.status, 400);
+  // com senhaAtual errada
+  const r2 = await req('PUT', '/api/auth/perfil', {
+    token: tokenA,
+    body: { senhaAtual: 'SenhaErrada', novaSenha: 'NovaSenha@123' }
+  });
+  assert.equal(r2.status, 400);
+});
+
+test('erro 401 ao usar token antigo apos logout', async () => {
+  // fazer logout
+  const rLogout = await req('POST', '/api/auth/logout', { token: tokenA });
+  assert.equal(rLogout.status, 200);
+  // tentar usar token antigo
+  const r = await req('GET', '/api/auth/me', { token: tokenA });
+  assert.equal(r.status, 401);
+});
+
+test('erro 400 ao enviar e-mail invalido ou senha curta', async () => {
+  // e-mail inválido no cadastro
+  const r1 = await req('POST', '/api/auth/cadastro', { body: { nome: 'Teste', email: 'invalido', senha: 'senha123' } });
+  assert.equal(r1.status, 400);
+  // senha curta no cadastro
+  const r2 = await req('POST', '/api/auth/cadastro', { body: { nome: 'Teste', email: 'teste@exemplo.com', senha: '123' } });
+  assert.equal(r2.status, 400);
+  // e-mail inválido no login
+  const r3 = await req('POST', '/api/auth/login', { body: { email: 'invalido', senha: 'senha123' } });
+  assert.equal(r3.status, 400);
+  // senha curta no login
+  const r4 = await req('POST', '/api/auth/login', { body: { email: 'teste@exemplo.com', senha: '123' } });
+  assert.equal(r4.status, 400);
+  // e-mail inválido no perfil (precisa logar novamente pois tokenA foi invalidado no teste anterior)
+  const login = await req('POST', '/api/auth/login', { body: { email: emailA, senha: 'NovaSenhaTeste@123' } });
+  assert.equal(login.status, 200);
+  const novoToken = login.body.token;
+  const r5 = await req('PUT', '/api/auth/perfil', { token: novoToken, body: { email: 'invalido' } });
+  assert.equal(r5.status, 400);
+});
