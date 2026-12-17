@@ -3,9 +3,29 @@
 const { randomBytes } = require('crypto');
 const bcrypt = require('bcryptjs');
 const { Pool } = require('pg');
-const { databaseConfig } = require('./config');
 
-const pool = new Pool(databaseConfig());
+function getDatabaseConfig() {
+  const env = process.env.NODE_ENV === 'test' ? { ...process.env, DATABASE_URL: process.env.DATABASE_URL_TEST } : process.env;
+  const connectionString = env.NODE_ENV === 'test' ? env.DATABASE_URL_TEST : env.DATABASE_URL;
+  if (!connectionString) {
+    throw new Error('DATABASE_URL' + (env.NODE_ENV === 'test' ? '_TEST' : '') + ' deve ser configurada.');
+  }
+
+  const isLocal = connectionString.includes('localhost') || connectionString.includes('127.0.0.1');
+  const ssl = isLocal
+    ? false
+    : { rejectUnauthorized: process.env.DB_SSL_REJECT_UNAUTHORIZED !== 'false' };
+
+  return { connectionString, ssl };
+}
+
+let pool = null;
+function getPool() {
+  if (!pool) {
+    pool = new Pool(getDatabaseConfig());
+  }
+  return pool;
+}
 
 async function initializeDatabase() {
   await pool.query(`
