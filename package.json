@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node server.js",
-    "test": "node --test tests/"
+    "test": "node tests/run-tests.js"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",
