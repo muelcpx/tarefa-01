@@ -1,0 +1,15 @@
+[33mb553926[m fix(frontend): registra eventos de login e cadastro na inicializacao
+[33m691ce19[m fix(frontend): alinha imports e exports dos modulos ES
+[33maae51f3[m fix(frontend): corrige declaracoes duplicadas internas nos modulos JS
+[33ma278e61[m fix(frontend): elimina todas as declaracoes duplicadas no front-end
+[33ma690a5c[m fix(frontend): remove funcoes duplicadas entre app.js e modulos
+[33ma49ca56[m fix(frontend): remove declaracao duplicada de montarColunas
+[33mee552ea[m test(docs): adiciona testes do dashboard e documentacao
+[33mdafb12a[m feat(frontend): modulariza front-end e cria dashboard interativo
+[33mf71412b[m feat(dashboard): implementa endpoints e calculos de metricas
+[33m40ec4a5[m feat(historico): adiciona rastreamento de movimentacoes das tarefas
+[33mbe58c1b[m refactor(backend): separa servidor em camadas
+[33m40a9c59[m[33m ([m[1;31morigin/feature/autenticacao[m[33m, [m[1;32mfeature/autenticacao[m[33m)[m fix(security): corrige credenciais admin, SSL, sessao, validacoes e banco de testes
+[33m0d857bc[m feat(security): adiciona validacoes de entrada e testes de seguranca
+[33mb2f67ba[m fix: database config for tests
+[33mbd30ca6[m Conclui autenticacao e valida 23 testes

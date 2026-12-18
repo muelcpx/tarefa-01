@@ -102,7 +102,19 @@ async function inicializarBanco() {
   `);
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_logs_sistema_criado_em ON logs_sistema (criado_em DESC)`);
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_logs_sistema_tipo ON logs_sistema (tipo)`);
-  console.log('Tabelas usuarios, tarefas e logs_sistema prontas no PostgreSQL');
+  await pool.query(`CREATE TABLE IF NOT EXISTS task_history (
+    id SERIAL PRIMARY KEY,
+    task_id INTEGER NOT NULL REFERENCES tarefas(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
+    action TEXT NOT NULL,
+    field TEXT,
+    old_value TEXT,
+    new_value TEXT,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+  )`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_task_history_task_id ON task_history (task_id)`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_task_history_created_at ON task_history (created_at DESC)`);
+  console.log('Tabelas usuarios, tarefas, logs_sistema e task_history prontas no PostgreSQL');
 }
 
 // Seed automático: garante um administrador inicial (primeiro acesso administrativo)
@@ -213,6 +225,19 @@ async function registrarLog({ usuarioId = null, usuarioNome = null, usuarioEmail
   } catch (error) {
     // Auditoria nunca deve derrubar a requisição principal
     console.error('Falha ao registrar log no sistema:', error.message);
+  }
+}
+
+async function registrarHistoricoTarefa({ taskId, userId, action, field = null, oldValue = null, newValue = null }) {
+  try {
+    await pool.query(
+      `INSERT INTO task_history (task_id, user_id, action, field, old_value, new_value)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [taskId, userId, action, field, oldValue, newValue]
+    );
+  } catch (error) {
+    // Histórico de tarefa nunca deve derrubar a requisição principal
+    console.error('Falha ao registrar histórico da tarefa:', error.message);
   }
 }
 
@@ -659,6 +684,7 @@ app.post('/api/tarefas', autenticar, async (req, res) => {
     `, [titulo, descricao || null, prazo || null, prioridade || 'media', categoria || null, status || 'a_fazer', req.usuario.id]);
     const criada = result.rows[0];
     await registrarLogAcao(req, `Criou a tarefa: ${criada.titulo}`, resumoTarefa(criada));
+    await registrarHistoricoTarefa({ taskId: criada.id, userId: req.usuario.id, action: 'criacao', field: null, oldValue: null, newValue: JSON.stringify(resumoTarefa(criada)) });
     res.status(201).json(criada);
   } catch (error) {
     logError('Erro ao criar tarefa:', error);
@@ -699,13 +725,24 @@ app.put('/api/tarefas/:id', autenticar, async (req, res) => {
       'SELECT * FROM tarefas WHERE id = $1 AND usuario_id = $2',
       [id, req.usuario.id]
     );
+    
+    // Registrar histórico para mudanças específicas
     if (tarefaExistente.status !== tarefaAtualizada.status) {
+      await registrarHistoricoTarefa({ taskId: id, userId: req.usuario.id, action: 'mudanca_status', field: 'status', oldValue: tarefaExistente.status, newValue: tarefaAtualizada.status });
       await registrarLogAcao(req, `Moveu a tarefa para ${tarefaAtualizada.status}: ${tarefaAtualizada.titulo}`, {
         de: tarefaExistente.status,
         para: tarefaAtualizada.status,
         tarefa: resumoTarefa(tarefaAtualizada)
       });
-    } else {
+    }
+    if (tarefaExistente.prioridade !== tarefaAtualizada.prioridade) {
+      await registrarHistoricoTarefa({ taskId: id, userId: req.usuario.id, action: 'mudanca_prioridade', field: 'prioridade', oldValue: tarefaExistente.prioridade, newValue: tarefaAtualizada.prioridade });
+    }
+    if (tarefaExistente.prazo !== tarefaAtualizada.prazo) {
+      await registrarHistoricoTarefa({ taskId: id, userId: req.usuario.id, action: 'mudanca_prazo', field: 'prazo', oldValue: tarefaExistente.prazo, newValue: tarefaAtualizada.prazo });
+    }
+    
+    if (tarefaExistente.status === tarefaAtualizada.status) {
       await registrarLogAcao(req, `Editou a tarefa: ${tarefaAtualizada.titulo}`, resumoTarefa(tarefaAtualizada));
     }
     res.json(tarefaAtualizada);
