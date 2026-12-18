@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Kanban Tasks</title>
   <link rel="stylesheet" href="styles.css">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 </head>
 <body>
   <section class="auth-screen" id="authScreen">
@@ -48,6 +49,10 @@
         <button type="button" class="nav-item active" data-nav="board">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
           <span>Quadro Kanban</span>
+        </button>
+        <button type="button" class="nav-item" data-nav="dashboard">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
+          <span>Dashboard</span>
         </button>
         <button type="button" class="nav-item" data-nav="config">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.2 2.2M16.9 16.9l2.2 2.2M19.1 4.9l-2.2 2.2M7.1 16.9l-2.2 2.2"/></svg>
@@ -107,6 +112,84 @@
           <div class="stat-item"><span class="stat-value" id="statUrgentes">0</span><span class="stat-label">Urgentes</span></div>
         </div>
         <main class="kanban-board" id="kanbanBoard"></main>
+      </section>
+
+      <section class="view dashboard-view" id="dashboardView" style="display:none;">
+        <div class="dashboard-header">
+          <div class="dashboard-filters">
+            <div class="filter-group">
+              <label for="dashPeriodo">Período</label>
+              <select id="dashPeriodo" aria-label="Filtrar por período">
+                <option value="today">Hoje</option>
+                <option value="yesterday">Ontem</option>
+                <option value="7d" selected>Últimos 7 dias</option>
+                <option value="30d">Últimos 30 dias</option>
+                <option value="this_month">Este mês</option>
+                <option value="last_month">Mês anterior</option>
+                <option value="custom">Personalizado</option>
+              </select>
+            </div>
+            <div class="filter-group custom-dates" id="dashCustomDates" style="display:none;">
+              <div class="date-inputs">
+                <label for="dashStartDate">Início</label>
+                <input type="date" id="dashStartDate" aria-label="Data inicial">
+                <label for="dashEndDate">Fim</label>
+                <input type="date" id="dashEndDate" aria-label="Data final">
+              </div>
+            </div>
+            <button type="button" class="btn btn-secondary" id="dashAtualizar" title="Recarregar dashboard">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 4v6h-6"/><path d="M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+              <span>Atualizar</span>
+            </button>
+          </div>
+          <div class="dashboard-error" id="dashboardError" style="display:none;" role="alert"></div>
+        </div>
+
+        <div class="dashboard-loading" id="dashboardLoading" style="display:none;">
+          <svg class="spinner" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10" stroke-opacity="0.25"/><path d="M12 2a10 10 0 0 1 10 10" stroke-linecap="round"/></svg>
+          <span>Carregando dashboard...</span>
+        </div>
+
+        <div class="dashboard-empty" id="dashboardEmpty" style="display:none;">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
+          <h3>Nenhuma tarefa neste período</h3>
+          <p>Não há dados para exibir nos indicadores e gráficos.</p>
+        </div>
+
+        <section class="dashboard-indicadores" id="dashboardIndicadores" style="display:none;">
+          <h2>Indicadores</h2>
+          <div class="indicadores-grid" id="indicadoresGrid"></div>
+        </section>
+
+        <section class="dashboard-graficos" id="dashboardGraficos" style="display:none;">
+          <h2>Gráficos</h2>
+          <div class="graficos-grid">
+            <div class="grafico-card">
+              <h3>Evolução: Criadas vs Concluídas</h3>
+              <canvas id="graficoEvolucao"></canvas>
+            </div>
+            <div class="grafico-card">
+              <h3>Distribuição por Status</h3>
+              <canvas id="graficoStatus"></canvas>
+            </div>
+            <div class="grafico-card">
+              <h3>Distribuição por Prioridade</h3>
+              <canvas id="graficoPrioridade"></canvas>
+            </div>
+            <div class="grafico-card">
+              <h3>Distribuição por Categoria</h3>
+              <canvas id="graficoCategoria"></canvas>
+            </div>
+            <div class="grafico-card">
+              <h3>Evolução da Produtividade</h3>
+              <canvas id="graficoProdutividade"></canvas>
+            </div>
+            <div class="grafico-card">
+              <h3>Concluídas: Dentro vs Fora do Prazo</h3>
+              <canvas id="graficoPrazo"></canvas>
+            </div>
+          </div>
+        </section>
       </section>
 
       <section class="view config-view" id="configView" style="display:none;">

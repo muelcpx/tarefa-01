@@ -17,6 +17,24 @@ var COLUNAS = [
   { status: 'concluido', titulo: 'Concluído' }
 ];
 
+var INDICADORES_CONFIG = [
+  { key: 'total', label: 'Total', suffix: '' },
+  { key: 'pendentes', label: 'Pendentes', suffix: '' },
+  { key: 'em_desenvolvimento', label: 'Em Desenvolvimento', suffix: '' },
+  { key: 'em_revisao', label: 'Em Revisão', suffix: '' },
+  { key: 'concluidas', label: 'Concluídas', suffix: '' },
+  { key: 'atrasadas', label: 'Atrasadas', suffix: '' },
+  { key: 'urgentes', label: 'Urgentes', suffix: '' },
+  { key: 'taxa_conclusao', label: 'Taxa de Conclusão', suffix: '%' },
+  { key: 'taxa_atraso', label: 'Taxa de Atraso', suffix: '%' },
+  { key: 'media_concluidas_por_dia', label: 'Média Concluídas/Dia', suffix: '' },
+  { key: 'tempo_medio_conclusao_horas', label: 'Tempo Médio Conclusão', suffix: 'h' }
+];
+
+var dashCharts = {};
+var dashFiltroAtual = { period: '7d', startDate: '', endDate: '' };
+var dashCarregando = false;
+
 var PRIORIDADE_LABELS = { baixa: 'Baixa', media: 'Média', alta: 'Alta', urgente: 'Urgente' };
 
 var STATUS_LABELS = {
@@ -985,6 +1003,357 @@ function abrirConfiguracoes() {
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
+function abrirDashboard() {
+  atualizarCabecalhoUsuario();
+  exibirTela('dashboard');
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+  carregarDashboard();
+}
+
+function formatarValorIndicador(valor, suffix) {
+  if (valor === null || valor === undefined) return null;
+  if (typeof valor === 'number') {
+    if (suffix === '%' || suffix === 'h') {
+      return Number(valor.toFixed(2));
+    }
+    return Number(valor.toFixed(0));
+  }
+  return valor;
+}
+
+function criarCardIndicador(config, valor) {
+  var card = document.createElement('div');
+  card.className = 'indicador-card ' + config.key;
+  var valorFormatado = formatarValorIndicador(valor, config.suffix);
+  var displayValor = valorFormatado !== null ? valorFormatado + (config.suffix || '') : 'Dados insuficientes';
+  var clsValor = valorFormatado !== null ? 'indicador-valor' : 'indicador-valor insuficiente';
+  card.innerHTML =
+    '<span class="indicador-valor ' + clsValor + '">' + escapeHTML(displayValor) + '</span>' +
+    '<span class="indicador-label">' + escapeHTML(config.label) + '</span>';
+  return card;
+}
+
+function montarURLDashboard(params) {
+  var partes = ['period=' + encodeURIComponent(params.period)];
+  if (params.period === 'custom' && params.startDate && params.endDate) {
+    partes.push('startDate=' + encodeURIComponent(params.startDate));
+    partes.push('endDate=' + encodeURIComponent(params.endDate));
+  }
+  return '/api/dashboard?' + partes.join('&');
+}
+
+async function carregarDashboard() {
+  if (dashCarregando) return;
+  dashCarregando = true;
+
+  var loadingEl = $('#dashboardLoading');
+  var errorEl = $('#dashboardError');
+  var emptyEl = $('#dashboardEmpty');
+  var indicadoresEl = $('#dashboardIndicadores');
+  var graficosEl = $('#dashboardGraficos');
+  var gridEl = $('#indicadoresGrid');
+
+  if (loadingEl) loadingEl.style.display = 'flex';
+  if (errorEl) { errorEl.textContent = ''; errorEl.style.display = 'none'; }
+  if (emptyEl) emptyEl.style.display = 'none';
+  if (indicadoresEl) indicadoresEl.style.display = 'none';
+  if (graficosEl) graficosEl.style.display = 'none';
+  if (gridEl) gridEl.innerHTML = '';
+
+  try {
+    var url = montarURLDashboard(dashFiltroAtual);
+    var resultado = await apiRequest(url);
+
+    if (loadingEl) loadingEl.style.display = 'none';
+
+    if (!resultado.ok) {
+      throw new Error((resultado.body && resultado.body.erro) || 'Erro ao carregar dashboard (HTTP ' + resultado.status + ')');
+    }
+
+    var data = resultado.body;
+
+    if (!data || !data.indicadores || !data.graficos) {
+      throw new Error('Resposta do servidor inválida');
+    }
+
+    var temDados = data.indicadores.total > 0;
+    if (!temDados) {
+      if (emptyEl) emptyEl.style.display = 'flex';
+      return;
+    }
+
+    INDICADORES_CONFIG.forEach(function (config) {
+      var valor = data.indicadores[config.key];
+      var card = criarCardIndicador(config, valor);
+      if (gridEl) gridEl.appendChild(card);
+    });
+
+    if (indicadoresEl) indicadoresEl.style.display = '';
+    if (graficosEl) graficosEl.style.display = '';
+
+    renderizarGraficos(data.graficos, data.periodo);
+
+  } catch (erro) {
+    if (loadingEl) loadingEl.style.display = 'none';
+    if (errorEl) {
+      errorEl.textContent = erro.message || 'Não foi possível carregar o dashboard. Tente novamente.';
+      errorEl.style.display = '';
+    }
+    console.error('Erro ao carregar dashboard:', erro);
+  } finally {
+    dashCarregando = false;
+  }
+}
+
+function destruirGrafico(key) {
+  if (dashCharts[key]) {
+    dashCharts[key].destroy();
+    dashCharts[key] = null;
+  }
+}
+
+function getCoresBorda(qtd) {
+  var cores = [
+    '#fafafa', '#38bdf8', '#c084fc', '#22c55e', '#fbbf24',
+    '#f87171', '#a855f7', '#14b8a6', '#f97316', '#ec4899'
+  ];
+  var result = [];
+  for (var i = 0; i < qtd; i++) {
+    result.push(cores[i % cores.length]);
+  }
+  return result;
+}
+
+function renderizarGraficos(graficos, periodo) {
+  // 1. Evolução: Criadas vs Concluídas (linha)
+  var ctxEvolucao = $('#graficoEvolucao');
+  if (ctxEvolucao) {
+    destruirGrafico('evolucao');
+    var labels = graficos.evolucao_criadas_vs_concluidas.map(function (d) { return d.data; });
+    var criadas = graficos.evolucao_criadas_vs_concluidas.map(function (d) { return d.criadas; });
+    var concluidas = graficos.evolucao_criadas_vs_concluidas.map(function (d) { return d.concluidas; });
+    dashCharts.evolucao = new Chart(ctxEvolucao, {
+      type: 'line',
+      data: {
+        labels: labels,
+        datasets: [
+          {
+            label: 'Criadas',
+            data: criadas,
+            borderColor: '#fafafa',
+            backgroundColor: 'rgba(250,250,250,0.1)',
+            fill: true,
+            tension: 0.3,
+            pointRadius: 4,
+            pointHoverRadius: 6
+          },
+          {
+            label: 'Concluídas',
+            data: concluidas,
+            borderColor: '#22c55e',
+            backgroundColor: 'rgba(34,197,94,0.1)',
+            fill: true,
+            tension: 0.3,
+            pointRadius: 4,
+            pointHoverRadius: 6
+          }
+        ]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        plugins: {
+          legend: { display: true, labels: { color: '#a3a3a3', font: { size: 12 } } },
+          tooltip: { backgroundColor: '#141414', titleColor: '#fafafa', bodyColor: '#a3a3a3', borderColor: '#262626', borderWidth: 1 }
+        },
+        scales: {
+          x: { grid: { color: '#262626' }, ticks: { color: '#737373', font: { size: 11 } } },
+          y: { beginAtZero: true, grid: { color: '#262626' }, ticks: { color: '#737373', font: { size: 11 }, stepSize: 1 } }
+        }
+      }
+    });
+  }
+
+  // 2. Distribuição por Status (donut)
+  var ctxStatus = $('#graficoStatus');
+  if (ctxStatus) {
+    destruirGrafico('status');
+    var statusData = graficos.distribuicao_status;
+    var statusLabels = statusData.map(function (d) { return d.status; });
+    var statusValues = statusData.map(function (d) { return d.quantidade; });
+    var statusColors = ['#737373', '#38bdf8', '#fbbf24', '#22c55e'];
+    dashCharts.status = new Chart(ctxStatus, {
+      type: 'doughnut',
+      data: {
+        labels: statusLabels.map(function (s) { return { 'a_fazer': 'A Fazer', 'em_desenvolvimento': 'Em Dev', 'em_revisao': 'Em Revisão', 'concluido': 'Concluído' }[s] || s; }),
+        datasets: [{
+          data: statusValues,
+          backgroundColor: statusColors,
+          borderWidth: 0,
+          borderRadius: 8
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        cutout: '60%',
+        plugins: {
+          legend: { position: 'right', labels: { color: '#a3a3a3', font: { size: 12 }, padding: 16, usePointStyle: true, pointStyle: 'circle' } },
+          tooltip: { backgroundColor: '#141414', titleColor: '#fafafa', bodyColor: '#a3a3a3', borderColor: '#262626', borderWidth: 1 }
+        }
+      }
+    });
+  }
+
+  // 3. Distribuição por Prioridade (barra horizontal)
+  var ctxPrioridade = $('#graficoPrioridade');
+  if (ctxPrioridade) {
+    destruirGrafico('prioridade');
+    var priData = graficos.distribuicao_prioridade;
+    var priLabels = priData.map(function (d) { return { 'baixa': 'Baixa', 'media': 'Média', 'alta': 'Alta', 'urgente': 'Urgente' }[d.prioridade] || d.prioridade; });
+    var priValues = priData.map(function (d) { return d.quantidade; });
+    var priColors = ['#38bdf8', '#fbbf24', '#c084fc', '#f87171'];
+    dashCharts.prioridade = new Chart(ctxPrioridade, {
+      type: 'bar',
+      data: {
+        labels: priLabels,
+        datasets: [{
+          label: 'Quantidade',
+          data: priValues,
+          backgroundColor: priColors,
+          borderRadius: 8,
+          maxBarThickness: 40
+        }]
+      },
+      options: {
+        indexAxis: 'y',
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: { display: false },
+          tooltip: { backgroundColor: '#141414', titleColor: '#fafafa', bodyColor: '#a3a3a3', borderColor: '#262626', borderWidth: 1 }
+        },
+        scales: {
+          x: { beginAtZero: true, grid: { color: '#262626' }, ticks: { color: '#737373', font: { size: 11 }, stepSize: 1 } },
+          y: { grid: { display: false }, ticks: { color: '#a3a3a3', font: { size: 12 } } }
+        }
+      }
+    });
+  }
+
+// Adiciona chamada dos gráficos restantes no final de renderizarGraficos
+var _renderizarGraficosOriginal = renderizarGraficos;
+renderizarGraficos = function(graficos, periodo) {
+  _renderizarGraficosOriginal(graficos, periodo);
+  renderizarGraficosRestantes(graficos, periodo);
+};
+
+function renderizarGraficosRestantes(graficos, periodo) {
+  // 4. Distribuição por Categoria (barra)
+  var ctxCategoria = $('#graficoCategoria');
+  if (ctxCategoria) {
+    destruirGrafico('categoria');
+    var catData = graficos.distribuicao_categoria.slice(0, 8);
+    var catLabels = catData.map(function (d) { return d.categoria; });
+    var catValues = catData.map(function (d) { return d.quantidade; });
+    var catColors = getCoresBorda(catLabels.length);
+    dashCharts.categoria = new Chart(ctxCategoria, {
+      type: 'bar',
+      data: {
+        labels: catLabels,
+        datasets: [{
+          label: 'Quantidade',
+          data: catValues,
+          backgroundColor: catColors,
+          borderRadius: 8,
+          maxBarThickness: 50
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: { display: false },
+          tooltip: { backgroundColor: '#141414', titleColor: '#fafafa', bodyColor: '#a3a3a3', borderColor: '#262626', borderWidth: 1 }
+        },
+        scales: {
+          x: { grid: { display: false }, ticks: { color: '#a3a3a3', font: { size: 11 } } },
+          y: { beginAtZero: true, grid: { color: '#262626' }, ticks: { color: '#737373', font: { size: 11 }, stepSize: 1 } }
+        }
+      }
+    });
+  }
+
+  // 5. Evolução da Produtividade (linha simples)
+  var ctxProdutividade = $('#graficoProdutividade');
+  if (ctxProdutividade) {
+    destruirGrafico('produtividade');
+    var prodLabels = graficos.evolucao_produtividade.map(function (d) { return d.data; });
+    var prodValues = graficos.evolucao_produtividade.map(function (d) { return d.concluidas; });
+    dashCharts.produtividade = new Chart(ctxProdutividade, {
+      type: 'line',
+      data: {
+        labels: prodLabels,
+        datasets: [{
+          label: 'Concluídas por dia',
+          data: prodValues,
+          borderColor: '#c084fc',
+          backgroundColor: 'rgba(192,132,252,0.1)',
+          fill: true,
+          tension: 0.3,
+          pointRadius: 4,
+          pointHoverRadius: 6,
+          pointBackgroundColor: '#c084fc'
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: { display: false },
+          tooltip: { backgroundColor: '#141414', titleColor: '#fafafa', bodyColor: '#a3a3a3', borderColor: '#262626', borderWidth: 1 }
+        },
+        scales: {
+          x: { grid: { color: '#262626' }, ticks: { color: '#737373', font: { size: 11 } } },
+          y: { beginAtZero: true, grid: { color: '#262626' }, ticks: { color: '#737373', font: { size: 11 }, stepSize: 1 } }
+        }
+      }
+    });
+  }
+
+  // 6. Concluídas: Dentro vs Fora do Prazo (donut)
+  var ctxPrazo = $('#graficoPrazo');
+  if (ctxPrazo) {
+    destruirGrafico('prazo');
+    var prazoData = graficos.concluida_dentro_vs_fora_prazo;
+    var prazoLabels = prazoData.map(function (d) { return d.tipo === 'dentro_prazo' ? 'Dentro do prazo' : 'Fora do prazo'; });
+    var prazoValues = prazoData.map(function (d) { return d.quantidade; });
+    var prazoColors = ['#22c55e', '#f87171'];
+    dashCharts.prazo = new Chart(ctxPrazo, {
+      type: 'doughnut',
+      data: {
+        labels: prazoLabels,
+        datasets: [{
+          data: prazoValues,
+          backgroundColor: prazoColors,
+          borderWidth: 0,
+          borderRadius: 8
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        cutout: '60%',
+        plugins: {
+          legend: { position: 'right', labels: { color: '#a3a3a3', font: { size: 12 }, padding: 16, usePointStyle: true, pointStyle: 'circle' } },
+          tooltip: { backgroundColor: '#141414', titleColor: '#fafafa', bodyColor: '#a3a3a3', borderColor: '#262626', borderWidth: 1 }
+        }
+      }
+    });
+  }
+}
+
 
 async function salvarConta(evento) {
   evento.preventDefault();
@@ -1577,6 +1946,7 @@ async function init() {
       var alvo = navBtn.getAttribute('data-nav');
       if (alvo === 'board') abrirBoard();
       else if (alvo === 'config') abrirConfiguracoes();
+      else if (alvo === 'dashboard') abrirDashboard();
     }
   });
 
@@ -1593,6 +1963,33 @@ async function init() {
   document.querySelectorAll('.admin-tab-btn').forEach(function (btn) {
     btn.addEventListener('click', function () { aplicarAbaAdmin(btn.getAttribute('data-admin-tab')); });
   });
+
+  // Dashboard event listeners
+  var dashPeriodo = $('#dashPeriodo');
+  if (dashPeriodo) {
+    dashPeriodo.addEventListener('change', function () {
+      dashFiltroAtual.period = this.value;
+      var customDates = $('#dashCustomDates');
+      if (customDates) customDates.style.display = this.value === 'custom' ? '' : 'none';
+      carregarDashboard();
+    });
+  }
+  var dashStartDate = $('#dashStartDate');
+  if (dashStartDate) {
+    dashStartDate.addEventListener('change', function () {
+      dashFiltroAtual.startDate = this.value;
+    });
+  }
+  var dashEndDate = $('#dashEndDate');
+  if (dashEndDate) {
+    dashEndDate.addEventListener('change', function () {
+      dashFiltroAtual.endDate = this.value;
+    });
+  }
+  var dashAtualizar = $('#dashAtualizar');
+  if (dashAtualizar) {
+    dashAtualizar.addEventListener('click', carregarDashboard);
+  }
   var filtroUsuario = $('#filtroUsuarioAdmin');
   if (filtroUsuario) {
     filtroUsuario.addEventListener('change', function () {

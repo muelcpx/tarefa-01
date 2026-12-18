@@ -1130,6 +1130,273 @@ input[type="date"] { color-scheme: dark; }
   outline-offset: 2px;
 }
 
+/* ---------- Dashboard ---------- */
+.dashboard-header {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin-bottom: 24px;
+}
+
+.dashboard-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: flex-end;
+}
+
+.filter-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.filter-group label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.filter-group select {
+  appearance: none;
+  -webkit-appearance: none;
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  color: var(--text);
+  padding: 9px 32px 9px 10px;
+  font-size: 13.5px;
+  width: 200px;
+  cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23a3a3a3' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+}
+
+.filter-group select:hover { border-color: var(--border-strong); }
+.filter-group select:focus { border-color: #525252; box-shadow: 0 0 0 3px var(--primary-ring); outline: none; }
+
+.custom-dates {
+  flex: 1 1 280px;
+  min-width: 240px;
+}
+
+.date-inputs {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.date-inputs label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.date-inputs input[type="date"] {
+  flex: 1;
+  padding: 9px 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  color: var(--text);
+  font-size: 13.5px;
+  color-scheme: dark;
+}
+
+.date-inputs input[type="date"]:hover { border-color: var(--border-strong); }
+.date-inputs input[type="date"]:focus { border-color: #525252; box-shadow: 0 0 0 3px var(--primary-ring); outline: none; }
+
+.dashboard-error {
+  padding: 12px 16px;
+  border-radius: var(--radius-xs);
+  background: var(--danger-soft);
+  border: 1px solid rgba(248, 113, 113, .35);
+  color: #fecaca;
+  font-size: 13.5px;
+  font-weight: 550;
+}
+
+.dashboard-loading,
+.dashboard-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 60px 20px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 14px;
+}
+
+.dashboard-loading .spinner {
+  width: 32px;
+  height: 32px;
+  color: var(--primary);
+  animation: spin .8s linear infinite;
+}
+
+.dashboard-empty svg {
+  width: 56px;
+  height: 56px;
+  opacity: .5;
+}
+
+.dashboard-empty h3 {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.dashboard-empty p {
+  font-size: 14px;
+  color: var(--text-muted);
+}
+
+/* ---------- Responsivo Dashboard (adicionado ao final) ---------- */
+@media (max-width: 860px) {
+  .indicadores-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+@media (max-width: 600px) {
+  .indicadores-grid {
+    grid-template-columns: 1fr;
+  }
+  .dashboard-filters {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .filter-group select {
+    width: 100%;
+  }
+  .custom-dates {
+    min-width: 0;
+  }
+  .date-inputs {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .date-inputs label {
+    text-align: left;
+  }
+}
+
+.dashboard-indicadores h2,
+.dashboard-graficos h2 {
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -.01em;
+  margin-bottom: 16px;
+  color: var(--text);
+}
+
+.indicadores-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 14px;
+}
+
+.indicador-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 20px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  position: relative;
+  overflow: hidden;
+  transition: var(--transition);
+}
+
+.indicador-card::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 4px;
+  background: var(--primary);
+}
+
+.indicador-card:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-md);
+  border-color: var(--border-strong);
+}
+
+.indicador-card.total::before { background: var(--primary); }
+.indicador-card.pendentes::before { background: var(--text-faint); }
+.indicador-card.em_desenvolvimento::before { background: var(--info); }
+.indicador-card.em_revisao::before { background: var(--warning); }
+.indicador-card.concluidas::before { background: var(--success); }
+.indicador-card.atrasadas::before { background: var(--danger); }
+.indicador-card.urgentes::before { background: var(--danger); }
+.indicador-card.taxa_conclusao::before { background: var(--purple); }
+.indicador-card.taxa_atraso::before { background: var(--warning); }
+.indicador-card.media_concluidas_por_dia::before { background: var(--info); }
+.indicador-card.tempo_medio_conclusao_horas::before { background: var(--purple); }
+
+.indicador-card .indicador-valor {
+  font-size: 28px;
+  font-weight: 800;
+  line-height: 1.1;
+  letter-spacing: -.03em;
+  color: var(--text);
+}
+
+.indicador-card .indicador-valor.insuficiente {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.indicador-card .indicador-label {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.graficos-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(400px, 1fr));
+  gap: 20px;
+}
+
+.grafico-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 20px;
+  min-height: 380px;
+}
+
+.grafico-card h3 {
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: -.01em;
+  margin-bottom: 16px;
+  color: var(--text);
+}
+
+.grafico-card canvas {
+  width: 100% !important;
+  height: 300px !important;
+}
+
+@media (max-width: 1100px) {
+  .graficos-grid {
+    grid-template-columns: 1fr;
+  }
+  .grafico-card {
+    min-height: 350px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: .01ms !important;
