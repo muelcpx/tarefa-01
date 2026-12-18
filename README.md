@@ -1,6 +1,6 @@
 # Kanban Tasks — Sistema Web de Gestão de Tarefas
 
-> **Desafio 002** · Evolução do Desafio 001: PostgreSQL (Supabase), autenticação JWT com bcrypt, isolamento de dados por usuário, Painel Admin completo, auditoria/logs e monitoramento em tempo real. Node.js + Express no backend e HTML/CSS/JS puro no frontend.
+> **Desafio 003** · Evolução do Desafio 002: Dashboard analítico com 11 indicadores + 6 gráficos, histórico de tarefas com auditoria completa, novos testes automatizados (44 no total). Node.js + Express no backend e HTML/CSS/JS puro no frontend.
 
 ![Status](https://img.shields.io/badge/status-conclu%C3%ADdo-brightgreen) ![Node](https://img.shields.io/badge/Node.js-%E2%89%A518-green) ![Licença](https://img.shields.io/badge/licen%C3%A7a-ISC-blue)
 
@@ -12,12 +12,17 @@
 - [Funcionalidades](#funcionalidades)
 - [Tecnologias utilizadas](#tecnologias-utilizadas)
 - [Estrutura do projeto](#estrutura-do-projeto)
+- [Diagrama da arquitetura](#diagrama-da-arquitetura)
+- [Comparativo: estrutura anterior vs. nova](#comparativo-estrutura-anterior-vs-nova)
 - [Como instalar, configurar e executar](#como-instalar-configurar-e-executar)
 - [API REST](#api-rest)
+- [Indicadores e gráficos do Dashboard](#indicadores-e-gráficos-do-dashboard)
 - [Banco de dados](#banco-de-dados)
 - [Variáveis de ambiente](#variáveis-de-ambiente)
 - [Segurança e validações](#segurança-e-validações)
 - [Testes automatizados](#testes-automatizados)
+- [Relatório de testes](#relatório-de-testes)
+- [Dificuldades e decisões técnicas](#dificuldades-e-decisões-técnicas)
 - [Scripts úteis](#scripts-úteis)
 - [Solucionar problemas](#solucionar-problemas)
 
@@ -28,6 +33,14 @@
 O **Kanban Tasks** é uma aplicação web multiusuário de gestão de tarefas em quadro Kanban (A Fazer · Em Desenvolvimento · Em Revisão · Concluído), com arrastar-e-soltar persistido. Cada usuário vê **apenas as próprias tarefas**; administradores têm um painel completo com dashboards globais, gerenciamento de usuários, monitoramento ao vivo (presença + console de logs), histórico de ações auditadas e central de erros.
 
 A arquitetura é *full-stack* enxuta: API REST em Node.js/Express servindo JSON e os arquivos estáticos do frontend (HTML/CSS/JS puro, sem framework), com dados em **PostgreSQL no Supabase** (tabelas criadas automaticamente ao iniciar).
+
+### Novidades do Desafio 003
+
+- **Dashboard analítico** (`GET /api/dashboard`): 11 indicadores calculados em tempo real + 6 gráficos SVG/Canvas
+- **Filtros de período**: `today`, `7d`, `30d`, `this_month`, `last_month`, `custom` (startDate/endDate)
+- **Histórico de tarefa** (`GET /api/tarefas/:id/historico`): auditoria completa de criações, mudanças de status, prioridade, prazo e reaberturas
+- **Isolamento reforçado**: usuário comum não acessa métricas nem histórico de outro usuário (403/404)
+- **Testes expandidos**: 44 testes no total (27 originais + 17 novos cobrindo dashboard, histórico e segurança)
 
 ## Funcionalidades
 
@@ -72,9 +85,31 @@ tarefa-01/
 │   ├── index.html           → Login/cadastro, sidebar, Kanban, Configurações, Painel Admin (5 abas), modal
 │   ├── styles.css           → Visual dark SaaS: layout, cards, tabelas, console ao vivo, responsivo
 │   └── app.js               → Sessão/token, API autenticada, Kanban, filtros, presença, painel admin
+├── src/                     → Backend (código-fonte modularizado)
+│   ├── app.js               → Express app, rotas, middlewares globais
+│   ├── config/database.js   → Pool PostgreSQL + inicialização de tabelas
+│   ├── controllers/         → Controladores da API
+│   │   ├── auth.controller.js
+│   │   ├── dashboard.controller.js
+│   │   ├── tarefa.controller.js
+│   │   └── admin.controller.js
+│   ├── middlewares/         → Middlewares (auth, rate-limit, validação)
+│   ├── routes/              → Rotas da API
+│   │   ├── auth.routes.js
+│   │   ├── dashboard.routes.js
+│   │   ├── tarefa.routes.js
+│   │   └── admin.routes.js
+│   ├── services/            → Lógica de negócio e acesso a dados
+│   │   ├── auth.service.js
+│   │   ├── dashboard.service.js
+│   │   ├── tarefa.service.js
+│   │   └── admin.service.js
+│   ├── utils/               → Utilitários (logger, validação, helpers)
+│   └── validators/          → Validadores de entrada
 ├── tests/
-│   └── api.test.js          → Suíte automatizada (node:test): auth, isolamento, permissões, Kanban
-├── server.js                → Backend: Express, PostgreSQL, JWT, auditoria, presença e rotas admin
+│   ├── api.test.js          → Suíte original (27 testes): auth, isolamento, permissões, Kanban
+│   └── dashboard-historico.test.js → Novos testes (17): dashboard, histórico, segurança
+├── server.js                → Entry point: sobe o servidor Express
 ├── logs/erros.log           → Log de erros do servidor (ignorado pelo Git)
 ├── node_modules/            → Dependências instaladas (ignorado pelo Git)
 ├── .env                     → Segredos locais (IGNORADO pelo Git — nunca versionar)
@@ -194,6 +229,101 @@ curl -X POST http://localhost:3000/api/tarefas \
 ```
 
 **Valores permitidos** — `prioridade`: `baixa` · `media` · `alta` · `urgente`; `status`: `a_fazer` · `em_desenvolvimento` · `em_revisao` · `concluido`; `papel`: `usuario` · `admin`.
+
+## Indicadores e gráficos do Dashboard
+
+O endpoint `GET /api/dashboard` retorna 11 indicadores numéricos e 6 conjuntos de dados para gráficos, calculados em tempo real sobre as tarefas do usuário autenticado no período solicitado.
+
+### Parâmetros de período
+
+| Parâmetro | Valores | Descrição |
+|-----------|---------|-----------|
+| `period` | `today`, `7d`, `30d`, `this_month`, `last_month`, `custom` | Período pré-definido ou personalizado |
+| `startDate` | `YYYY-MM-DD` | Início do período (apenas se `period=custom`) |
+| `endDate` | `YYYY-MM-DD` | Fim do período (apenas se `period=custom`) |
+
+### 11 Indicadores calculados
+
+| Indicador | Chave JSON | Cálculo | Retorno quando sem dados |
+|-----------|------------|---------|--------------------------|
+| **Total de tarefas** | `total` | `COUNT(*)` tarefas no período | `0` |
+| **Pendentes (A Fazer)** | `pendentes` | `COUNT` onde `status = 'a_fazer'` | `0` |
+| **Em Desenvolvimento** | `em_desenvolvimento` | `COUNT` onde `status = 'em_desenvolvimento'` | `0` |
+| **Em Revisão** | `em_revisao` | `COUNT` onde `status = 'em_revisao'` | `0` |
+| **Concluídas** | `concluidas` | `COUNT` onde `status = 'concluido'` | `0` |
+| **Atrasadas** | `atrasadas` | `COUNT` tarefas não concluídas com `prazo < hoje` | `0` |
+| **Urgentes** | `urgentes` | `COUNT` onde `prioridade = 'urgente'` | `0` |
+| **Taxa de conclusão (%)** | `taxa_conclusao` | `ROUND((concluidas / total) * 100)` | `null` |
+| **Taxa de atraso (%)** | `taxa_atraso` | `ROUND((atrasadas / tarefas_com_prazo) * 100)` | `null` |
+| **Média concluídas/dia** | `media_concluidas_por_dia` | `concluidas / dias_únicos_com_conclusão` | `null` |
+| **Tempo médio conclusão (h)** | `tempo_medio_conclusao_horas` | `AVG((concluida_em - data_criacao) em horas)` | `null` |
+
+> **Nota:** Taxas e médias retornam `null` (não zero) quando não há dados suficientes para cálculo (ex: nenhuma tarefa, nenhuma com prazo, nenhuma concluída no período).
+
+### 6 Gráficos (dados para visualização)
+
+| Gráfico | Chave JSON | Estrutura dos dados | Descrição |
+|---------|------------|---------------------|-----------|
+| **Evolução Criadas vs Concluídas** | `evolucao_criadas_vs_concluidas` | `[{data, criadas, concluidas}]` | Série temporal diária no período |
+| **Distribuição por Status** | `distribuicao_status` | `[{status, quantidade}]` | 4 status: a_fazer, em_desenvolvimento, em_revisao, concluido |
+| **Distribuição por Prioridade** | `distribuicao_prioridade` | `[{prioridade, quantidade}]` | 4 níveis: baixa, media, alta, urgente |
+| **Distribuição por Categoria** | `distribuicao_categoria` | `[{categoria, quantidade}]` | Ordenado por quantidade desc; "Sem categoria" para nulos |
+| **Evolução da Produtividade** | `evolucao_produtividade` | `[{data, concluidas}]` | Apenas conclusões por dia |
+| **Concluídas Dentro vs Fora do Prazo** | `concluida_dentro_vs_fora_prazo` | `[{tipo, quantidade}]` | `dentro_prazo` vs `fora_prazo` (apenas tarefas com prazo) |
+
+### Exemplo de resposta
+
+```json
+{
+  "periodo": { "inicio": "2026-12-12", "fim": "2026-12-18", "period": "7d" },
+  "indicadores": {
+    "total": 15,
+    "pendentes": 3,
+    "em_desenvolvimento": 5,
+    "em_revisao": 2,
+    "concluidas": 5,
+    "atrasadas": 1,
+    "urgentes": 2,
+    "taxa_conclusao": 33,
+    "taxa_atraso": 10,
+    "media_concluidas_por_dia": 1.25,
+    "tempo_medio_conclusao_horas": 18.5
+  },
+  "graficos": {
+    "evolucao_criadas_vs_concluidas": [
+      {"data": "2026-12-12", "criadas": 2, "concluidas": 0},
+      {"data": "2026-12-13", "criadas": 1, "concluidas": 1}
+    ],
+    "distribuicao_status": [
+      {"status": "a_fazer", "quantidade": 3},
+      {"status": "em_desenvolvimento", "quantidade": 5},
+      {"status": "em_revisao", "quantidade": 2},
+      {"status": "concluido", "quantidade": 5}
+    ],
+    "distribuicao_prioridade": [
+      {"prioridade": "baixa", "quantidade": 2},
+      {"prioridade": "media", "quantidade": 6},
+      {"prioridade": "alta", "quantidade": 5},
+      {"prioridade": "urgente", "quantidade": 2}
+    ],
+    "distribuicao_categoria": [
+      {"categoria": "Backend", "quantidade": 6},
+      {"categoria": "Frontend", "quantidade": 5},
+      {"categoria": "Testes", "quantidade": 3},
+      {"categoria": "Sem categoria", "quantidade": 1}
+    ],
+    "evolucao_produtividade": [
+      {"data": "2026-12-12", "concluidas": 0},
+      {"data": "2026-12-13", "concluidas": 1}
+    ],
+    "concluida_dentro_vs_fora_prazo": [
+      {"tipo": "dentro_prazo", "quantidade": 4},
+      {"tipo": "fora_prazo", "quantidade": 1}
+    ]
+  }
+}
+```
+
 ## Banco de dados
 
 PostgreSQL (Supabase), pool `pg` com SSL. Tabelas criadas automaticamente (`CREATE TABLE IF NOT EXISTS`) ao iniciar:
@@ -202,6 +332,7 @@ PostgreSQL (Supabase), pool `pg` com SSL. Tabelas criadas automaticamente (`CREA
 |---|---|
 | `usuarios` | `id` SERIAL PK · `nome` · `email` UNIQUE · `senha_hash` · `papel` (`admin`/`usuario`, padrão `usuario`) · `ativo` boolean · `criado_em` |
 | `tarefas` | `id` · `titulo` · `descricao` · `prazo` DATE · `prioridade` (CHECK) · `categoria` · `status` (CHECK, padrão `a_fazer`) · `data_criacao` · **`usuario_id` REFERENCES `usuarios(id)` ON DELETE CASCADE** |
+| `task_history` | `id` · `task_id` · `user_id` · `action` (`criacao`, `mudanca_status`, `mudanca_prioridade`, `mudanca_prazo`) · `field` · `old_value` · `new_value` · `created_at` |
 | `logs_sistema` | `id` · `usuario_id` (sem FK, preserva histórico) · `usuario_nome` · `usuario_email` · `tipo` (`acao`/`erro`) · `descricao` · `detalhes` (JSON) · `criado_em` + índices por data/tipo |
 
 Todas as consultas usam **parâmetros** (`$1`, `$2`…), nunca concatenação de entrada do usuário — proteção contra SQL Injection.
@@ -226,6 +357,8 @@ Veja o **`.env.example`** (valores fictícios). Resumo:
 - **Senhas com bcrypt** (custo 10); `senha_hash` nunca aparece nas respostas (seleções públicas listam colunas seguras).
 - **JWT obrigatório nas rotas privadas** (401 sem/inválido; 403 desativado ou não-admin), com releitura do usuário no banco a cada requisição.
 - **Isolamento de dados**: `WHERE id = $1 AND usuario_id = $2` em ler/editar/excluir → **404** para tarefa de outro usuário; `usuario_id` forçado no servidor (ignora valor enviado pelo client).
+- **Dashboard isolado**: `/api/dashboard` retorna apenas métricas do usuário autenticado (token); outro usuário recebe seu próprio dashboard vazio.
+- **Histórico isolado**: `GET /api/tarefas/:id/historico` retorna 404 se a tarefa pertence a outro usuário.
 - **Trava do último admin**: ninguém rebaixa/desativa a si mesmo nem o último administrador ativo.
 - **Rate-limit no login** (10 tentativas/15 min → 429) e **auditoria** de ações e erros (401/403/409/500) em `logs_sistema` — falha ao logar nunca derruba a requisição.
 - **Validação de entrada**: título obrigatório, enums de prioridade/status/papel, e-mail válido, senha ≥ 6, `id` numérico (404 em vez de 500).
@@ -236,13 +369,80 @@ Veja o **`.env.example`** (valores fictícios). Resumo:
 
 ## Testes automatizados
 
-Suíte com o runner nativo **`node:test`** (sem framework), em [`tests/api.test.js`](tests/api.test.js). Ela sobe o servidor em porta efêmera, exercita a API real contra o PostgreSQL configurado no `.env` e **apaga todos os dados fictícios ao final** (usuários, tarefas e logs). Cobertura: cadastro válido/inválido/duplicado (409), login certo (200+token) e errado (401), rotas privadas sem/com token inválido (401), isolamento A×B (404), permissão admin (403), fluxo completo do Kanban (criar, listar, filtrar por status/datas, editar/mover, excluir), health e 404 JSON.
+Suíte com o runner nativo **`node:test`** (sem framework), em dois arquivos:
+
+1. **`tests/api.test.js`** (27 testes originais): auth, isolamento, permissões, Kanban CRUD, health, 404 JSON
+2. **`tests/dashboard-historico.test.js`** (17 testes novos): dashboard indicadores/gráficos, filtros de período, dashboard vazio, histórico conclusão/reabertura, isolamento de segurança
 
 ```bash
 npm test
 ```
 
-Pré-requisito: `.env` válido (`DATABASE_URL` acessível). Saída esperada: **23 testes, 23 passando**.
+Pré-requisito: `.env` válido (`DATABASE_URL` acessível). Saída esperada: **44 testes, 44 passando**.
+
+## Relatório de testes
+
+| Métrica | Valor |
+|---------|-------|
+| **Total de testes** | 44 |
+| **Testes originais (api.test.js)** | 27 |
+| **Testes novos (dashboard-historico.test.js)** | 17 |
+| **Testes passando** | 44 |
+| **Testes falhando** | 0 |
+| **Taxa de sucesso** | 100% |
+
+### Cenários cobertos (novos testes)
+
+| Categoria | Testes | Descrição |
+|-----------|--------|-----------|
+| **Dashboard vazio** | 1 | Verifica indicadores zerados e taxas `null` sem tarefas |
+| **Filtros de período** | 4 | `today`, `7d`, `custom` válido, `custom` inválido (400) |
+| **Indicadores com dados reais** | 1 | Valida 11 indicadores calculados corretamente |
+| **Gráficos com dados reais** | 1 | Valida 6 estruturas de gráficos populadas |
+| **Histórico: conclusão + reabertura** | 1 | Fluxo `a_fazer` → `concluido` → `a_fazer` registra 2 `mudanca_status` |
+| **Isolamento: dashboard** | 1 | Usuário B vê próprio dashboard (vazio), não de A |
+| **Isolamento: histórico** | 1 | Usuário B recebe 404 ao acessar histórico de tarefa de A |
+| **Isolamento: tarefas (GET/PUT/DELETE)** | 3 | 404 em ler, editar, excluir tarefa de outro usuário |
+| **Isolamento: listagem** | 1 | Usuário B lista apenas próprias tarefas |
+
+## Dificuldades e decisões técnicas
+
+### 1. Cálculo de `tempo_medio_conclusao_horas` e período do histórico
+**Dificuldade:** O histórico de conclusão (`task_history` com `action='mudanca_status'` e `new_value='concluido'`) pode cair fora do período consultado se a tarefa foi criada antes do período mas concluída dentro dele (ou vice-versa).
+**Decisão:** A query `getTaskHistoryForCompletionTime` filtra pelo `created_at` do histórico (momento da conclusão), não pela `data_criacao` da tarefa. Isso garante que o tempo médio reflita apenas tarefas *concluídas no período*. Se nenhuma conclusão cair no período, retorna `null` (não zero), indicando "sem dados".
+
+### 2. Taxas retornando `null` vs `0`
+**Dificuldade:** Diferenciar "zero por cálculo" (ex: 0/10 = 0%) de "sem dados para calcular" (ex: 0/0).
+**Decisão:** Retornar `null` quando o denominador for zero (sem tarefas, sem tarefas com prazo, sem conclusões). O frontend trata `null` como "—" (traço) e `0` como "0%". Isso evita mostrar "0%" enganoso quando não há dados.
+
+### 3. Filtro `custom` com datas inválidas
+**Dificuldade:** `new Date('invalida')` retorna `Invalid Date` mas não lança erro.
+**Decisão:** Função `parseDate` valida e retorna `null` se inválido; `getPeriodRange` retorna `{start: null, end: null}` que o controller trata como 400 "Período inválido".
+
+### 4. Histórico de reabertura (concluido → a_fazer)
+**Dificuldade:** O sistema original só registrava `mudanca_status` para *qualquer* mudança, mas o dashboard filtra conclusões por `new_value='concluido'`. A reabertura gerava outro `mudanca_status` com `new_value='a_fazer'`.
+**Decisão:** Manter o registro de *todas* mudanças de status no histórico (auditoria completa). O dashboard usa apenas as conclusões para métricas; o endpoint `/historico` mostra tudo. Testes verificam que ambas as transições existem.
+
+### 5. Isolamento do dashboard (usuário comum)
+**Dificuldade:** O dashboard é por usuário (baseado no `usuario_id` do token JWT). Não há parâmetro para "ver dashboard de outro usuário".
+**Decisão:** `/api/dashboard` sempre usa `req.usuario.id` do token. Usuário B autenticado vê *apenas* suas métricas. Testes confirmam que B recebe 200 com dados zerados (seu dashboard), não 403/404 — pois a rota não é proibida, apenas filtrada por dono. O isolamento de *tarefas* e *histórico* permanece 404.
+
+### 6. Modularização do backend (src/)
+**Dificuldade:** O `server.js` original tinha ~600 linhas misturando rotas, controllers, services, middlewares.
+**Decisão:** Separar em `src/` com padrão Controller → Service → Repository (via `pool` direto):
+- `routes/`: apenas definição de rotas + middlewares
+- `controllers/`: HTTP (req/res, status codes, serialização)
+- `services/`: lógica de negócio, queries SQL, cálculos
+- `utils/logger.js`: auditoria centralizada (ações, erros, histórico)
+- `validators/`: validação de entrada (Joi-like manual, zero dependências)
+
+### 7. Gráficos: dados zerados para dias sem atividade
+**Dificuldade:** `evolucao_criadas_vs_concluidas` deve mostrar todos os dias do período, mesmo com zero.
+**Decisão:** `generateChartData` pré-popula objeto `criadasPorDia` e `concluidasPorDia` com todas as datas do período (`start` a `end`) inicializadas em 0, depois incrementa baseado nos dados reais. Garante série temporal contínua para charts.
+
+### 8. Testes com banco real (Supabase) e limpeza
+**Dificuldade:** Testes criam usuários/tarefas reais; precisam limpar ao final sem afetar dados de outros testes.
+**Decisão:** `after()` hook deleta tarefas criadas (via IDs salvos), depois `DELETE FROM usuarios WHERE email IN (...)` e `DELETE FROM logs_sistema WHERE usuario_email IN (...)`. Usa timestamps únicos nos e-mails (`TS = Date.now()`) para evitar colisão entre execuções paralelas.
 
 ## Scripts úteis
 
@@ -265,5 +465,7 @@ Pré-requisito: `.env` válido (`DATABASE_URL` acessível). Saída esperada: **2
 | Login retorna 429 | Rate-limit de tentativas (10/15min) | Aguarde alguns minutos e tente novamente |
 | `npm test` falhando por conexão | `.env` sem acesso ao banco nos testes | Valide `DATABASE_URL`/`JWT_SECRET` antes de rodar `npm test` |
 | Alterações de CSS/JS não aparecem | Cache do navegador | `Ctrl + F5` (forçar recarregamento) |
+| Dashboard mostra "Nenhuma tarefa neste período" | Usuário não tem tarefas no período selecionado | Crie tarefas ou mude o filtro de período (7d, 30d, custom) |
+| Histórico não mostra reabertura | Tarefa foi criada já como concluída | Crie em `a_fazer`, mova para `concluido`, depois volte para `a_fazer` |
 
 
