@@ -1,6 +1,6 @@
 'use strict';
 
-const { listarUsuarios, atualizarStatusUsuario, atualizarPapelUsuario, dashboardAdmin, listarTodasTarefas, listarUsuariosComEstatisticas, listarLogs, atividadeAoVivo } = require('../services/admin.service');
+const { listarUsuarios, atualizarStatusUsuario, atualizarPapelUsuario, dashboardAdmin, listarTodasTarefas, listarUsuariosComEstatisticas, listarLogs, atividadeAoVivo, listarUltimasAcoes, listarBugs } = require('../services/admin.service');
 const { parseId } = require('../validators');
 
 async function getUsuarios(req, res) {
@@ -76,6 +76,26 @@ async function getDashboardAdmin(req, res) {
   }
 }
 
+async function getResumo(req, res) {
+  try {
+    const resumo = await dashboardAdmin();
+    res.json(resumo);
+  } catch (error) {
+    require('../utils/logger').logError('Erro ao buscar resumo admin:', error);
+    res.status(500).json({ erro: 'Erro interno do servidor' });
+  }
+}
+
+async function getTarefas(req, res) {
+  try {
+    const tarefas = await listarTodasTarefas();
+    res.json(tarefas);
+  } catch (error) {
+    require('../utils/logger').logError('Erro ao buscar tarefas admin:', error);
+    res.status(500).json({ erro: 'Erro interno do servidor' });
+  }
+}
+
 async function getLogs(req, res) {
   try {
     const { tipo, busca, periodo } = req.query;
@@ -97,4 +117,25 @@ async function getAtividadeAoVivo(req, res) {
   }
 }
 
-module.exports = { getUsuarios, patchUsuarioStatus, patchUsuarioPapel, getDashboardAdmin, getLogs, getAtividadeAoVivo };
+async function getUltimasAcoes(req, res) {
+  try {
+    const { busca, periodo } = req.query;
+    const logs = await listarUltimasAcoes({ busca, periodo });
+    res.json(logs);
+  } catch (error) {
+    require('../utils/logger').logError('Erro ao buscar últimas ações:', error);
+    res.status(500).json({ erro: 'Erro interno do servidor' });
+  }
+}
+
+async function getBugs(req, res) {
+  try {
+    const logs = await listarBugs();
+    res.json(logs);
+  } catch (error) {
+    require('../utils/logger').logError('Erro ao buscar bugs:', error);
+    res.status(500).json({ erro: 'Erro interno do servidor' });
+  }
+}
+
+module.exports = { getUsuarios, patchUsuarioStatus, patchUsuarioPapel, getDashboardAdmin, getLogs, getAtividadeAoVivo, getResumo, getTarefas, getUltimasAcoes, getBugs };

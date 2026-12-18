@@ -1,6 +1,6 @@
 'use strict';
 
-const { cadastrar, login, logout, me } = require('../services/auth.service');
+const { cadastrar, login, logout, me, atualizarPresenca, getPresenca } = require('../services/auth.service');
 const { atualizarPerfil } = require('../services/auth.service');
 const { registrarLogErro } = require('../utils/logger');
 
@@ -97,4 +97,16 @@ async function putPerfil(req, res) {
   }
 }
 
-module.exports = { postCadastro, postLogin, postLogout, getMe, putPerfil };
+async function postPresenca(req, res) {
+  try {
+    const { aba_atual } = req.body || {};
+    atualizarPresenca(req.usuario.id, aba_atual);
+    const registro = await getPresenca(req.usuario.id);
+    res.json(registro || { ok: true, usuario_id: req.usuario.id, aba_atual: null, ultima_atividade: null, req_por_minuto: 0 });
+  } catch (error) {
+    require('../utils/logger').logError('Erro ao atualizar presença:', error);
+    res.status(500).json({ erro: 'Erro interno do servidor' });
+  }
+}
+
+module.exports = { postCadastro, postLogin, postLogout, getMe, putPerfil, postPresenca };

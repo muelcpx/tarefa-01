@@ -144,4 +144,33 @@ async function atividadeAoVivo() {
   return result.rows;
 }
 
-module.exports = { listarUsuarios, atualizarStatusUsuario, atualizarPapelUsuario, dashboardAdmin, listarTodasTarefas, listarUsuariosComEstatisticas, listarLogs, atividadeAoVivo };
+async function listarUltimasAcoes(filtro = {}) {
+  let query = "SELECT id, usuario_id, usuario_nome, usuario_email, tipo, descricao, detalhes, criado_em FROM logs_sistema WHERE tipo = 'acao'";
+  const params = [];
+  let paramIndex = 1;
+
+  if (filtro.busca) {
+    query += ` AND (usuario_nome ILIKE $${paramIndex} OR usuario_email ILIKE $${paramIndex} OR descricao ILIKE $${paramIndex})`;
+    params.push(`%${filtro.busca}%`);
+    paramIndex++;
+  }
+
+  if (filtro.periodo) {
+    const dias = filtro.periodo === 'dia' ? 1 : filtro.periodo === 'semana' ? 7 : 30;
+    query += ` AND criado_em >= NOW() - INTERVAL '${dias} days'`;
+  }
+
+  query += ' ORDER BY id DESC LIMIT 500';
+
+  const result = await pool.query(query, params);
+  return result.rows;
+}
+
+async function listarBugs() {
+  const result = await pool.query(
+    "SELECT id, usuario_id, usuario_nome, usuario_email, tipo, descricao, detalhes, criado_em FROM logs_sistema WHERE tipo = 'erro' ORDER BY id DESC LIMIT 500"
+  );
+  return result.rows;
+}
+
+module.exports = { listarUsuarios, atualizarStatusUsuario, atualizarPapelUsuario, dashboardAdmin, listarTodasTarefas, listarUsuariosComEstatisticas, listarLogs, atividadeAoVivo, listarUltimasAcoes, listarBugs };

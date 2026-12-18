@@ -98,6 +98,22 @@ async function getCompletedTasksInPeriod(userId, start, end) {
 
 async function getTaskHistoryForCompletionTime(userId, start, end) {
   const startStr = formatDate(start);
+  const endStr = formatDate(addDays(end, 1));
+  const result = await pool.query(
+    `SELECT t.id, t.data_criacao, th.created_at as concluida_em
+     FROM tarefas t
+     JOIN task_history th ON th.task_id = t.id
+     WHERE t.usuario_id = $1
+       AND t.status = 'concluido'
+       AND th.action = 'mudanca_status'
+       AND th.new_value = 'concluido'
+       AND th.created_at::date >= $2
+       AND th.created_at::date < $3
+     ORDER BY th.created_at ASC`,
+    [userId, startStr, endStr]
+  );
+  return result.rows;
+}
 
 function calculateIndicators(tasks, completedTasks, completionTimes) {
   const total = tasks.length;
@@ -249,21 +265,3 @@ async function gerarDashboard(usuarioId, { period = '7d', startDate, endDate } =
 }
 
 module.exports = { getPeriodRange, getTasksInPeriod, getCompletedTasksInPeriod, getTaskHistoryForCompletionTime, calculateIndicators, generateChartData, gerarDashboard };
-  const endStr = formatDate(addDays(end, 1));
-  const result = await pool.query(
-    `SELECT t.id, t.data_criacao, th.created_at as concluida_em
-     FROM tarefas t
-     JOIN task_history th ON th.task_id = t.id
-     WHERE t.usuario_id = $1
-       AND t.status = 'concluido'
-       AND th.action = 'mudanca_status'
-       AND th.new_value = 'concluido'
-       AND th.created_at::date >= $2
-       AND th.created_at::date < $3
-     ORDER BY th.created_at ASC`,
-    [userId, startStr, endStr]
-  );
-  return result.rows;
-}
-
-module.exports = { getPeriodRange, getTasksInPeriod, getCompletedTasksInPeriod, getTaskHistoryForCompletionTime };

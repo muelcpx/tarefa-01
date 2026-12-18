@@ -7,6 +7,35 @@ const { emailValido } = require('../utils/helpers');
 const { registrarLogAcao, registrarLogErro } = require('../utils/logger');
 const { gerarToken, usuarioPublico } = require('../middlewares/auth');
 
+// In-memory presence store
+const presenca = new Map();
+
+function atualizarPresenca(usuarioId, abaAtual) {
+  const agora = Date.now();
+  const registro = presenca.get(usuarioId) || { usuarioId, reqCount: 0, janelaInicio: agora };
+  registro.aba_atual = abaAtual || null;
+  registro.ultima_atividade = agora;
+  registro.reqCount++;
+  // Reset counter every minute
+  if (agora - registro.janelaInicio >= 60000) {
+    registro.janelaInicio = agora;
+    registro.reqCount = 1;
+  }
+  presenca.set(usuarioId, registro);
+}
+
+async function getPresenca(usuarioId) {
+  const registro = presenca.get(usuarioId);
+  if (!registro) return null;
+  return {
+    ok: true,
+    usuario_id: usuarioId,
+    aba_atual: registro.aba_atual,
+    ultima_atividade: registro.ultima_atividade ? new Date(registro.ultima_atividade).toISOString() : null,
+    req_por_minuto: registro.reqCount
+  };
+}
+
 async function cadastrar({ nome, email, senha }) {
   const erros = [];
   if (!nome) erros.push('Nome é obrigatório');
@@ -156,4 +185,4 @@ async function atualizarPerfil(usuarioAtual, { nome, email, senha, novaSenha, se
 }
 
 
-module.exports = { cadastrar, login, logout, me, atualizarPerfil };
+module.exports = { cadastrar, login, logout, me, atualizarPerfil, atualizarPresenca, getPresenca };

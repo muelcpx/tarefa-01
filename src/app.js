@@ -74,11 +74,23 @@ const authRoutes = require('./routes/auth.routes');
 const tarefaRoutes = require('./routes/tarefa.routes');
 const dashboardRoutes = require('./routes/dashboard.routes');
 const adminRoutes = require('./routes/admin.routes');
+const { autenticar } = require('./middlewares/auth');
+const { validatePresenca } = require('./validators');
+const { postPresenca } = require('./controllers/auth.controller');
 
 app.use('/api/auth', authRoutes);
 app.use('/api/tarefas', tarefaRoutes);
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/admin', adminRoutes);
+
+// POST /api/presenca - Rota direta (não sob /api/auth)
+app.post('/api/presenca', autenticar, (req, res, next) => {
+  const resultado = validatePresenca(req.body);
+  if (resultado.errors && resultado.errors.length > 0) {
+    return res.status(400).json({ erros: resultado.errors });
+  }
+  next();
+}, postPresenca);
 
 // Health check
 app.get('/api/health', (req, res) => {

@@ -4,7 +4,7 @@ const express = require('express');
 const router = express.Router();
 const { autenticar, somenteAdmin } = require('../middlewares/auth');
 const { parseId } = require('../validators');
-const { getUsuarios, patchUsuarioStatus, patchUsuarioPapel, getDashboardAdmin, getLogs, getAtividadeAoVivo } = require('../controllers/admin.controller');
+const { getUsuarios, patchUsuarioStatus, patchUsuarioPapel, getDashboardAdmin, getLogs, getAtividadeAoVivo, getResumo, getTarefas, getUltimasAcoes, getBugs } = require('../controllers/admin.controller');
 
 router.use(autenticar, somenteAdmin);
 
@@ -22,7 +22,11 @@ router.patch('/usuarios/:id/papel', (req, res, next) => {
   next();
 }, patchUsuarioPapel);
 router.get('/dashboard', getDashboardAdmin);
+router.get('/resumo', getResumo);
+router.get('/tarefas', getTarefas);
 router.get('/logs', getLogs);
 router.get('/ao-vivo', getAtividadeAoVivo);
+router.get('/ultimas-acoes', getUltimasAcoes);
+router.get('/bugs', getBugs);
 
 module.exports = router;
