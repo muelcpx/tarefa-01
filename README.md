@@ -121,6 +121,37 @@ tarefa-01/
 └── RELATORIO_ENTREGA.md     → Relatório técnico de entrega do Desafio 001
 ```
 
+## Diagrama da Nova Arquitetura
+
+```mermaid
+flowchart LR
+    A[public/ <br/>Frontend estático] --> B[src/routes/ <br/>Definição de rotas + middlewares]
+    B --> C[src/controllers/ <br/>Camada HTTP: req/res, status, serialização]
+    C --> D[src/services/ <br/>Lógica de negócio, queries SQL, cálculos]
+    D --> E[(PostgreSQL <br/>Supabase)]
+    style A fill:#e8f5e9,stroke:#2e7d32
+    style B fill:#e3f2fd,stroke:#1565c0
+    style C fill:#fff3e0,stroke:#ef6c00
+    style D fill:#fce4ec,stroke:#c2185b
+    style E fill:#f3e5f5,stroke:#7b1fa2
+```
+
+## Comparativo: Estrutura Anterior vs. Nova Estrutura
+
+| Aspecto | Antes (Desafio 001/002) | Agora (Desafio 003) |
+|---------|------------------------|---------------------|
+| **Arquitetura** | `server.js` monolítico (~600 linhas) misturando rotas, controllers, services, middlewares | Backend modularizado em `src/` com separação clara de responsabilidades |
+| **Roteamento** | Rotas definidas inline no `server.js` | `src/routes/*.routes.js` — apenas definição de rotas + middlewares |
+| **Controladores** | Lógica HTTP espalhada no `server.js` | `src/controllers/*.controller.js` — req/res, status codes, serialização |
+| **Regras de negócio** | Queries SQL e cálculos no meio das rotas | `src/services/*.service.js` — lógica pura, queries, cálculos de dashboard/histórico |
+| **Acesso a dados** | `pool.query()` direto nas rotas | Services usam `pool` via `config/database.js` (repository implícito) |
+| **Middlewares** | Definidos no `server.js` | `src/middlewares/` (auth, rate-limit, validação) |
+| **Validação** | Espalhada/in-line | `src/validators/` — validadores reutilizáveis (Joi-like manual, zero deps) |
+| **Logs/Auditoria** | `console.log` + arquivo solto | `src/utils/logger.js` — centralizado (ações, erros, histórico de tarefas) |
+| **Testes** | 27 testes (api.test.js) | 44 testes (27 originais + 17 novos: dashboard, histórico, segurança) |
+| **Configuração** | Variáveis soltas | `src/config/database.js` — pool + init de tabelas |
+| **Escalabilidade** | Difícil de estender | Fácil adicionar rotas/controllers/services sem tocar no entry point |
+
 ## Como instalar, configurar e executar
 
 ### Pré-requisitos
@@ -154,10 +185,12 @@ PORT=3000
 DATABASE_URL=postgresql://usuario:senha@host:5432/postgres
 JWT_SECRET=um-segredo-forte-e-unico
 # JWT_EXPIRES_IN=7d
-# ADMIN_SEED_SENHA=Admin@123
+# ADMIN_INITIAL_EMAIL=admin@sistema.com
+# ADMIN_INITIAL_PASSWORD=sua-senha-segura-aqui
+# ADMIN_SEED_SENHA=sua-senha-segura-aqui
 ```
 
-> O servidor **não sobe sem `JWT_SECRET`** (falha intencional, sem fallback inseguro). As tabelas são criadas automaticamente ao iniciar, e um administrador inicial é semeado apenas se ainda não existir nenhum admin: **`admin@sistema.com` / `Admin@123`** (ou o valor de `ADMIN_SEED_SENHA`) — troque a senha no primeiro acesso (Configurações → Segurança).
+> O servidor **não sobe sem `JWT_SECRET`** (falha intencional, sem fallback inseguro). As tabelas são criadas automaticamente ao iniciar, e um administrador inicial é semeado apenas se ainda não existir nenhum admin: as credenciais são definidas via variáveis de ambiente (`ADMIN_INITIAL_EMAIL` e `ADMIN_INITIAL_PASSWORD` / `ADMIN_SEED_SENHA`) — **não há credencial fixa no código**. Configure essas variáveis no `.env` antes do primeiro deploy e troque a senha no primeiro acesso (Configurações → Segurança).
 
 ### Passo 3 — Executar o projeto
 
@@ -347,7 +380,9 @@ Veja o **`.env.example`** (valores fictícios). Resumo:
 | `JWT_SECRET` | Segredo de assinatura dos tokens (servidor **não sobe** sem ele) | Sim |
 | `PORT` | Porta HTTP | Não (padrão `3000`; `0` = efêmera, usada nos testes) |
 | `JWT_EXPIRES_IN` | Expiração do token | Não (padrão `7d`) |
-| `ADMIN_SEED_SENHA` | Senha do admin inicial semeado | Não (padrão `Admin@123`) |
+| `ADMIN_INITIAL_EMAIL` | E-mail do administrador inicial (semeado se não existir admin) | Não |
+| `ADMIN_INITIAL_PASSWORD` | Senha do administrador inicial (semeada se não existir admin) | Não |
+| `ADMIN_SEED_SENHA` | Alias de `ADMIN_INITIAL_PASSWORD` (compatibilidade) | Não |
 | `NODE_ENV` | Ambiente | Não |
 
 > Segredos reais ficam **só** no `.env` local (ignorado pelo Git). Nunca commite o `.env` nem exponha senhas em documentação/código.
