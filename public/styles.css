@@ -68,7 +68,7 @@ body {
 
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; background: none; border: none; }
-input, select, textarea { outline: none; }
+input, select, textarea { outline: none; color-scheme: dark; }
 svg { display: block; flex-shrink: 0; }
 ::selection { background: var(--primary); color: #fff; }
 
@@ -210,7 +210,10 @@ svg { display: block; flex-shrink: 0; }
 }
 .auth-card h1 { font-size: 22px; font-weight: 700; letter-spacing: -.02em; }
 .auth-subtitle { font-size: 13.5px; color: var(--text-muted); margin: 6px 0 22px; }
-.auth-form { display: flex; flex-direction: column; gap: 14px; }
+.auth-form { display: flex; flex-direction: column; gap: 14px; color-scheme: dark; }
+.auth-form input,
+.auth-form select,
+.auth-form textarea { color-scheme: dark; }
 .auth-error, .admin-error {
   padding: 10px 12px;
   border-radius: var(--radius-xs);

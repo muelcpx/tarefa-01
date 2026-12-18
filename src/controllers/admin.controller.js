@@ -1,6 +1,7 @@
 'use strict';
 
 const { listarUsuarios, atualizarStatusUsuario, atualizarPapelUsuario, dashboardAdmin, listarTodasTarefas, listarUsuariosComEstatisticas, listarLogs, atividadeAoVivo, listarUltimasAcoes, listarBugs } = require('../services/admin.service');
+const { getPresenca: getPresencaAuth } = require('../services/auth.service');
 const { parseId } = require('../validators');
 
 async function getUsuarios(req, res) {
@@ -109,8 +110,18 @@ async function getLogs(req, res) {
 
 async function getAtividadeAoVivo(req, res) {
   try {
+    // Retorna todos os usuários com dados de presença em memória
     const usuarios = await atividadeAoVivo();
-    res.json(usuarios);
+    const usuariosComPresenca = await Promise.all(usuarios.map(async (u) => {
+      const presenca = await getPresencaAuth(u.id);
+      return {
+        ...u,
+        aba_atual: presenca ? presenca.aba_atual : null,
+        ultima_atividade: presenca ? presenca.ultima_atividade : null,
+        req_por_minuto: presenca ? presenca.req_por_minuto : 0
+      };
+    }));
+    res.json(usuariosComPresenca);
   } catch (error) {
     require('../utils/logger').logError('Erro ao buscar atividade ao vivo:', error);
     res.status(500).json({ erro: 'Erro interno do servidor' });

@@ -1812,13 +1812,22 @@ function renderizarIndicadores(indicadores) {
 
 // Adicional: renderizar gráficos - Parte 1 (Evolução, Status, Prioridade)
 function renderizarGraficos(graficos, periodo) {
+  // Fallbacks para evitar erros de .map() em arrays undefined
+  var graficosSafe = graficos || {};
+  var evolucaoCriadasVsConcluidas = graficosSafe.evolucao_criadas_vs_concluidas || [];
+  var distribuicaoStatus = graficosSafe.distribuicao_status || [];
+  var distribuicaoPrioridade = graficosSafe.distribuicao_prioridade || [];
+  var distribuicaoCategoria = graficosSafe.distribuicao_categoria || [];
+  var evolucaoProdutividade = graficosSafe.evolucao_produtividade || [];
+  var concluidaDentroVsForaPrazo = graficosSafe.concluidas_dentro_vs_fora_prazo || graficosSafe.concluida_dentro_vs_fora_prazo || [];
+
   // 1. Evolução: Criadas vs Concluídas (linha)
   var ctxEvolucao = $('#graficoEvolucao');
   if (ctxEvolucao) {
     destruirGrafico('evolucao');
-    var labels = graficos.evolucao_criadas_vs_concluidas.map(function (d) { return d.data; });
-    var criadas = graficos.evolucao_criadas_vs_concluidas.map(function (d) { return d.criadas; });
-    var concluidas = graficos.evolucao_criadas_vs_concluidas.map(function (d) { return d.concluidas; });
+    var labels = evolucaoCriadasVsConcluidas.map(function (d) { return d.data; });
+    var criadas = evolucaoCriadasVsConcluidas.map(function (d) { return d.criadas; });
+    var concluidas = evolucaoCriadasVsConcluidas.map(function (d) { return d.concluidas; });
     dashboardCharts.evolucao = new Chart(ctxEvolucao, {
       type: 'line',
       data: {
@@ -1866,7 +1875,7 @@ function renderizarGraficos(graficos, periodo) {
   var ctxStatus = $('#graficoStatus');
   if (ctxStatus) {
     destruirGrafico('status');
-    var statusData = graficos.distribuicao_status;
+    var statusData = distribuicaoStatus;
     var statusLabels = statusData.map(function (d) { return STATUS_LABELS[d.status] || d.status; });
     var statusValues = statusData.map(function (d) { return d.quantidade; });
     var statusColors = ['#737373', '#38bdf8', '#fbbf24', '#22c55e'];
@@ -1898,7 +1907,7 @@ function renderizarGraficos(graficos, periodo) {
   var ctxPrioridade = $('#graficoPrioridade');
   if (ctxPrioridade) {
     destruirGrafico('prioridade');
-    var priData = graficos.distribuicao_prioridade.slice(0, 8);
+    var priData = distribuicaoPrioridade.slice(0, 8);
     var priLabels = priData.map(function (d) { return PRIORIDADE_LABELS[d.prioridade] || d.prioridade; });
     var priValues = priData.map(function (d) { return d.quantidade; });
     var priColors = ['#38bdf8', '#fbbf24', '#c084fc', '#f87171'];
@@ -1936,7 +1945,7 @@ function renderizarGraficos(graficos, periodo) {
   var ctxCategoria = $('#graficoCategoria');
   if (ctxCategoria) {
     destruirGrafico('categoria');
-    var catData = graficos.distribuicao_categoria.slice(0, 8);
+    var catData = distribuicaoCategoria.slice(0, 8);
     var catLabels = catData.map(function (d) { return d.categoria; });
     var catValues = catData.map(function (d) { return d.quantidade; });
     var catColors = getCoresBorda(catLabels.length);
@@ -1973,8 +1982,8 @@ function renderizarGraficos(graficos, periodo) {
   var ctxProdutividade = $('#graficoProdutividade');
   if (ctxProdutividade) {
     destruirGrafico('produtividade');
-    var prodLabels = graficos.evolucao_produtividade.map(function (d) { return d.data; });
-    var prodValues = graficos.evolucao_produtividade.map(function (d) { return d.concluidas; });
+    var prodLabels = evolucaoProdutividade.map(function (d) { return d.data; });
+    var prodValues = evolucaoProdutividade.map(function (d) { return d.concluidas; });
     dashboardCharts.produtividade = new Chart(ctxProdutividade, {
       type: 'line',
       data: {
@@ -2010,7 +2019,7 @@ function renderizarGraficos(graficos, periodo) {
   var ctxPrazo = $('#graficoPrazo');
   if (ctxPrazo) {
     destruirGrafico('prazo');
-    var prazoData = graficos.concluidas_dentro_vs_fora_prazo;
+    var prazoData = concluidaDentroVsForaPrazo;
     var prazoLabels = prazoData.map(function (d) { return d.tipo === 'dentro_prazo' ? 'Dentro do prazo' : 'Fora do prazo'; });
     var prazoValues = prazoData.map(function (d) { return d.quantidade; });
     var prazoColors = ['#22c55e', '#f87171'];
