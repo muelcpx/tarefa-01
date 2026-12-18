@@ -35,8 +35,19 @@ after(async () => {
     await pool.query('DELETE FROM logs_sistema WHERE usuario_email = ANY($1)', [[emailA, emailB]]);
     await pool.query('DELETE FROM usuarios WHERE email = ANY($1)', [[emailA, emailB]]);
   } catch (e) { /* noop */ }
-  if (server) await new Promise((resolve) => server.close(resolve));
-  await pool.end();
+  if (server) {
+    try {
+      await new Promise((resolve, reject) => {
+        server.close((err) => {
+          if (err) reject(err);
+          else resolve();
+        });
+      });
+    } catch (e) { /* server already closed */ }
+  }
+  try {
+    await pool.end();
+  } catch (e) { /* pool already closed */ }
 });
 
 async function req(method, path, opts) {

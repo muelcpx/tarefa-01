@@ -736,6 +736,8 @@ function definirCarregandoSalvar(carregando) {
 function abrirModal(modo, tarefa) {
   var form = $('#tarefaForm');
   var overlay = $('#modalOverlay');
+  var historicoSection = $('#modalHistorico');
+  var historicoLista = $('#historicoLista');
   if (!form || !overlay) return;
   form.reset();
   $('#tarefaId').value = tarefa ? tarefa.id : '';
@@ -746,14 +748,125 @@ function abrirModal(modo, tarefa) {
     $('#prazo').value = prazoISO(tarefa);
     $('#prioridade').value = tarefa.prioridade || 'media';
     $('#status').value = tarefa.status || 'a_fazer';
+    // Mostrar e carregar histórico apenas no modo edição
+    if (historicoSection) historicoSection.style.display = '';
+    if (historicoLista) {
+      historicoLista.innerHTML = '<div class="historico-vazio">Carregando histórico...</div>';
+      carregarHistoricoTarefa(tarefa.id, historicoLista);
+    }
   } else {
     $('#prioridade').value = 'media';
     $('#status').value = 'a_fazer';
+    if (historicoSection) historicoSection.style.display = 'none';
   }
   $('#modalTitle').textContent = modo === 'editar' ? 'Editar Tarefa' : 'Nova Tarefa';
   definirCarregandoSalvar(false);
   overlay.classList.add('open');
   setTimeout(function () { var t = $('#titulo'); if (t) t.focus(); }, 50);
+}
+
+async function carregarHistoricoTarefa(taskId, container) {
+  try {
+    var resultado = await apiRequest('/api/tarefas/' + taskId + '/historico');
+    if (!resultado.ok) {
+      throw new Error('Erro ao carregar histórico (HTTP ' + resultado.status + ')');
+    }
+    var historico = resultado.body;
+    if (!historico || historico.length === 0) {
+      container.innerHTML = '<div class="historico-vazio">Nenhuma movimentação registrada.</div>';
+      return;
+    }
+    container.innerHTML = historico.map(function (item) {
+      var actionLabel = formatarAcaoHistorico(item.action);
+      var actionClass = 'historico-acao-' + (item.action || '').toLowerCase();
+      var dataFormatada = formatarDataHora(item.created_at);
+      var usuarioNome = item.usuario_nome || 'Usuário desconhecido';
+      
+      var html = '<div class="historico-item">';
+      html += '<div class="historico-item-header">';
+      html += '<span class="historico-acao ' + actionClass + '">' + escapeHTML(actionLabel) + '</span>';
+      html += '<span class="historico-usuario">' + escapeHTML(usuarioNome) + '</span>';
+      html += '<span class="historico-data">' + escapeHTML(dataFormatada) + '</span>';
+      html += '</div>';
+      
+      // Mostrar detalhes da mudança se houver campo/valor
+      if (item.field && (item.old_value !== null || item.new_value !== null)) {
+        html += '<div class="historico-detalhes">';
+        html += '<span class="historico-campo">Campo</span>';
+        html += '<span class="historico-campo">Valor</span>';
+        html += '<span class="historico-campo">' + escapeHTML(formatarCampo(item.field)) + '</span>';
+        if (item.old_value !== null && item.old_value !== '') {
+          html += '<span class="historico-valor antigo">' + escapeHTML(item.old_value) + '</span>';
+        } else {
+          html += '<span class="historico-valor antigo">—</span>';
+        }
+        if (item.new_value !== null && item.new_value !== '') {
+          html += '<span class="historico-campo"></span>';
+          html += '<span class="historico-valor novo">' + escapeHTML(item.new_value) + '</span>';
+        } else {
+          html += '<span class="historico-campo"></span>';
+          html += '<span class="historico-valor novo">—</span>';
+        }
+        html += '</div>';
+      }
+      
+      // Para ação de criação, mostrar o objeto completo
+      if (item.action === 'criacao' && item.new_value) {
+        try {
+          var dados = JSON.parse(item.new_value);
+          html += '<div class="historico-detalhes">';
+          for (var key in dados) {
+            if (dados[key] !== null && dados[key] !== undefined && dados[key] !== '') {
+              html += '<span class="historico-campo">' + escapeHTML(formatarCampo(key)) + '</span>';
+              html += '<span class="historico-valor novo">' + escapeHTML(String(dados[key])) + '</span>';
+            }
+          }
+          html += '</div>';
+        } catch (e) {
+          // Ignorar erro de parsing
+        }
+      }
+      
+      html += '</div>';
+      return html;
+    }).join('');
+  } catch (erro) {
+    console.error('Erro ao carregar histórico:', erro);
+    container.innerHTML = '<div class="historico-vazio">Erro ao carregar histórico.</div>';
+  }
+}
+
+function formatarAcaoHistorico(action) {
+  var map = {
+    'criacao': 'Criação',
+    'mudanca_status': 'Mudança de Status',
+    'mudanca_prioridade': 'Mudança de Prioridade',
+    'mudanca_prazo': 'Mudança de Prazo'
+  };
+  return map[action] || action;
+}
+
+function formatarCampo(campo) {
+  var map = {
+    'titulo': 'Título',
+    'descricao': 'Descrição',
+    'prazo': 'Prazo',
+    'prioridade': 'Prioridade',
+    'categoria': 'Categoria',
+    'status': 'Status'
+  };
+  return map[campo] || campo;
+}
+
+function formatarDataHora(isoString) {
+  if (!isoString) return '';
+  var d = new Date(isoString);
+  var dia = String(d.getDate()).padStart(2, '0');
+  var mes = String(d.getMonth() + 1).padStart(2, '0');
+  var ano = d.getFullYear();
+  var hora = String(d.getHours()).padStart(2, '0');
+  var min = String(d.getMinutes()).padStart(2, '0');
+  return dia + '/' + mes + '/' + ano + ' ' + hora + ':' + min;
 }
 
 function fecharModal() {

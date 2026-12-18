@@ -787,6 +787,110 @@ input[type="date"] { color-scheme: dark; }
   padding-top: 6px;
 }
 
+/* ---------- Modal Histórico ---------- */
+.modal-historico {
+  border-top: 1px solid var(--border);
+  padding-top: 16px;
+  margin-top: 8px;
+}
+
+.modal-historico h3 {
+  font-size: 14px;
+  font-weight: 700;
+  margin-bottom: 12px;
+  color: var(--text);
+}
+
+.historico-lista {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 300px;
+  overflow-y: auto;
+}
+
+.historico-item {
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  padding: 12px 14px;
+  font-size: 13px;
+}
+
+.historico-item-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+  font-size: 12px;
+}
+
+.historico-acao {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .03em;
+}
+
+.historico-acao-criacao { background: var(--success-soft); color: var(--success); }
+.historico-acao-mudanca_status { background: var(--info-soft); color: var(--info); }
+.historico-acao-mudanca_prioridade { background: var(--purple-soft); color: var(--purple); }
+.historico-acao-mudanca_prazo { background: var(--warning-soft); color: var(--warning); }
+
+.historico-usuario {
+  color: var(--text-muted);
+  font-weight: 550;
+}
+
+.historico-data {
+  margin-left: auto;
+  color: var(--text-faint);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 11.5px;
+}
+
+.historico-detalhes {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.historico-campo {
+  color: var(--text-faint);
+  font-weight: 600;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+}
+
+.historico-valor {
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  word-break: break-all;
+}
+
+.historico-valor.antigo {
+  color: var(--danger);
+}
+
+.historico-valor.novo {
+  color: var(--success);
+}
+
+.historico-vazio {
+  text-align: center;
+  color: var(--text-faint);
+  padding: 24px;
+  font-size: 13px;
+}
+
 /* ---------- Filtros do Kanban ---------- */
 .filters-bar {
   display: flex;
