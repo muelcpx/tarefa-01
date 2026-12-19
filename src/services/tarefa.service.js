@@ -79,12 +79,20 @@ async function atualizarTarefa(id, usuarioId, dados) {
   }
   const tarefaAtual = tarefaExistente.rows[0];
 
+  // Suporte a atualização parcial - usa valores atuais se não fornecidos
   const { titulo, descricao, prazo, prioridade, categoria, status } = dados;
+  const novoTitulo = titulo !== undefined ? titulo : tarefaAtual.titulo;
+  const novaDescricao = descricao !== undefined ? descricao : tarefaAtual.descricao;
+  const novoPrazo = prazo !== undefined ? prazo : tarefaAtual.prazo;
+  const novaPrioridade = prioridade !== undefined ? prioridade : tarefaAtual.prioridade;
+  const novaCategoria = categoria !== undefined ? categoria : tarefaAtual.categoria;
+  const novoStatus = status !== undefined ? status : tarefaAtual.status;
+
   await pool.query(`
     UPDATE tarefas
     SET titulo = $1, descricao = $2, prazo = $3, prioridade = $4, categoria = $5, status = $6
     WHERE id = $7 AND usuario_id = $8
-  `, [titulo, descricao || null, prazo || null, prioridade || 'media', categoria || null, status || 'a_fazer', id, usuarioId]);
+  `, [novoTitulo, novaDescricao || null, novoPrazo || null, novaPrioridade || 'media', novaCategoria || null, novoStatus || 'a_fazer', id, usuarioId]);
 
   const result = await pool.query('SELECT * FROM tarefas WHERE id = $1 AND usuario_id = $2', [id, usuarioId]);
   const tarefaAtualizada = result.rows[0];

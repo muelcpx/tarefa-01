@@ -70,7 +70,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; background: none; border: none; }
 input, select, textarea { outline: none; color-scheme: dark; }
 svg { display: block; flex-shrink: 0; }
-::selection { background: var(--primary); color: #fff; }
+::selection { background: rgba(99, 102, 241, 0.35); color: #ffffff; }
 
 * { scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
 *::-webkit-scrollbar { width: 8px; height: 8px; }

@@ -127,7 +127,15 @@ function validatePerfil(body) {
 function validateTarefa(body) {
   const errors = validateBody(body, ['titulo', 'descricao', 'prazo', 'prioridade', 'categoria', 'status']);
   if (!isObject(body)) return { errors };
-  const titulo = stringField(body.titulo, 'Título', errors, { required: true, min: 1, max: 150 });
+  
+  // Verifica se está apenas atualizando status (mudança de coluna)
+  const apenasStatus = Object.keys(body).length === 1 && body.status !== undefined;
+  
+  const titulo = stringField(body.titulo, 'Título', errors, { 
+    required: !apenasStatus,  // Título não é obrigatório se só está mudando status
+    min: 1, 
+    max: 150 
+  });
   const descricao = stringField(body.descricao, 'Descrição', errors, { max: 2000, nullable: true });
   const categoria = stringField(body.categoria, 'Categoria', errors, { max: 100, nullable: true });
   const prazo = validDate(body.prazo, 'Prazo', errors);
