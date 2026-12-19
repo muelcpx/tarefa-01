@@ -57,16 +57,17 @@ var dashFiltroAtual = { period: '7d', startDate: '', endDate: '' };
 var dashboardCharts = {};
 
 const INDICADORES_CONFIG = [
-  { key: 'total', label: 'Total', suffix: '' },
+  { key: 'total', label: 'Total de tarefas', suffix: '' },
   { key: 'pendentes', label: 'Pendentes', suffix: '' },
-  { key: 'em_desenvolvimento', label: 'Em Desenvolvimento', suffix: '' },
-  { key: 'em_revisao', label: 'Em Revisão', suffix: '' },
+  { key: 'em_desenvolvimento', label: 'Em desenvolvimento', suffix: '' },
+  { key: 'em_revisao', label: 'Em revisão', suffix: '' },
   { key: 'concluidas', label: 'Concluídas', suffix: '' },
   { key: 'atrasadas', label: 'Atrasadas', suffix: '' },
-  { key: 'taxa_conclusao', label: 'Taxa de Conclusão', suffix: '%' },
-  { key: 'taxa_atrasadas', label: 'Taxa de Atrasadas', suffix: '%' },
-  { key: 'media_conclusao', label: 'Média Conclusão/Dia', suffix: '' },
-  { key: 'tempo_medio_conclusao_horas', label: 'Tempo Médio Conclusão', suffix: 'h' }
+  { key: 'urgentes', label: 'Urgentes', suffix: '' },
+  { key: 'taxa_conclusao', label: 'Taxa de conclusão', suffix: '%' },
+  { key: 'taxa_atraso', label: 'Taxa de atraso', suffix: '%' },
+  { key: 'media_concluidas_por_dia', label: 'Média de tarefas concluídas por dia', suffix: '' },
+  { key: 'tempo_medio_conclusao_horas', label: 'Tempo médio de conclusão', suffix: 'h' }
 ];
 
 function $(seletor, raiz) { return (raiz || document).querySelector(seletor); }
@@ -1689,7 +1690,7 @@ async function carregarDashboard() {
   dashboardCarregando = true;
 
   var loadingEl = $('#dashboardLoading');
-  var erroEl = $('#dashboardErro');
+  var erroEl = $('#dashboardError');
   var emptyEl = $('#dashboardEmpty');
   var indicadoresEl = $('#dashboardIndicadores');
   var graficosEl = $('#dashboardGraficos');
