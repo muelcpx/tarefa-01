@@ -1,79 +1,378 @@
 <!DOCTYPE html>
-<html lang="pt-BR">
+<html lang="pt-BR" data-theme="dark">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Kanban - Gestão de Tarefas</title>
+  <title>Kanban Tasks</title>
   <link rel="stylesheet" href="styles.css">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 </head>
 <body>
-  <div class="app">
-    <header class="header">
-      <div class="header-left">
-        <h1 class="logo">
-          <svg class="logo-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <rect x="3" y="3" width="7" height="7" rx="1"/>
-            <rect x="14" y="3" width="7" height="7" rx="1"/>
-            <rect x="3" y="14" width="7" height="7" rx="1"/>
-            <rect x="14" y="14" width="7" height="7" rx="1"/>
-          </svg>
-          <span>Kanban Tasks</span>
-        </h1>
-        <nav class="breadcrumb">
-          <span>Dashboard</span>
-          <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <polyline points="9 18 15 12 9 6"/>
-          </svg>
-          <span>Quadro</span>
-        </nav>
+  <section class="auth-screen" id="authScreen">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <span class="brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></span>
+        <span>Kanban Tasks</span>
       </div>
-      <div class="header-right">
-        <div class="theme-toggle" id="themeToggle" aria-label="Alternar tema">
-          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <circle cx="12" cy="12" r="5"/>
-            <line x1="12" y1="1" x2="12" y2="3"/>
-            <line x1="12" y1="21" x2="12" y2="23"/>
-            <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/>
-            <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/>
-            <line x1="1" y1="12" x2="3" y2="12"/>
-            <line x1="21" y1="12" x2="23" y2="12"/>
-            <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/>
-            <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/>
-          </svg>
-          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
-          </svg>
+      <h1 id="authTitle">Bem-vindo de volta</h1>
+      <p class="auth-subtitle" id="authSubtitle">Entre para continuar no seu quadro.</p>
+      <form class="auth-form" id="authForm" data-mode="login" novalidate>
+        <div class="form-group" id="authNomeGroup" style="display:none;">
+          <label for="authNome">Nome completo</label>
+          <input type="text" id="authNome" name="nome" placeholder="Seu nome" autocomplete="name">
+        </div>
+        <div class="form-group">
+          <label for="authEmail">E-mail</label>
+          <input type="email" id="authEmail" name="email" placeholder="voce@exemplo.com" autocomplete="username" required>
+        </div>
+        <div class="form-group">
+          <label for="authSenha">Senha</label>
+          <input type="password" id="authSenha" name="senha" placeholder="••••••••" autocomplete="current-password" required>
+        </div>
+        <div class="auth-error" id="authError" style="display:none;" role="alert"></div>
+        <button type="submit" class="btn btn-primary btn-auth" id="btnAuthSubmit">
+          <span class="btn-text">Entrar</span>
+          <span class="btn-loading" style="display:none;"><svg class="spinner" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10" stroke-opacity="0.25"/><path d="M12 2a10 10 0 0 1 10 10"/></svg> Processando...</span>
+        </button>
+      </form>
+      <p class="auth-switch" id="authSwitchText">Ainda não tem conta? <button type="button" class="link-button" data-auth-mode="cadastro">Criar conta</button></p>
+    </div>
+  </section>
+
+  <div class="app-shell" id="appShell" style="display:none;">
+    <aside class="sidebar">
+      <div class="sidebar-brand">
+        <span class="brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></span>
+        <span class="sidebar-title">Kanban Tasks</span>
+      </div>
+      <nav class="sidebar-nav" id="navNormal" aria-label="Principal">
+        <button type="button" class="nav-item active" data-nav="board">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+          <span>Quadro Kanban</span>
+        </button>
+        <button type="button" class="nav-item" data-nav="dashboard">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
+          <span>Dashboard</span>
+        </button>
+        <button type="button" class="nav-item" data-nav="config">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.2 2.2M16.9 16.9l2.2 2.2M19.1 4.9l-2.2 2.2M7.1 16.9l-2.2 2.2"/></svg>
+          <span>Configurações</span>
+        </button>
+      </nav>
+
+      <nav class="sidebar-nav admin-nav-main" id="navAdmin" aria-label="Painel Admin" style="display:none;" role="tablist">
+        <button type="button" class="nav-item admin-tab-btn active" role="tab" data-admin-tab="dashboard" aria-selected="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
+          <span>Dashboard Geral</span>
+        </button>
+        <button type="button" class="nav-item admin-tab-btn" role="tab" data-admin-tab="usuarios" aria-selected="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          <span>Usuários Ativos</span>
+        </button>
+        <button type="button" class="nav-item admin-tab-btn" role="tab" data-admin-tab="ao-vivo" aria-selected="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+          <span>Atividade ao Vivo</span>
+        </button>
+        <button type="button" class="nav-item admin-tab-btn" role="tab" data-admin-tab="ultimas-acoes" aria-selected="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+          <span>Últimas Ações</span>
+        </button>
+        <button type="button" class="nav-item admin-tab-btn" role="tab" data-admin-tab="bugs" aria-selected="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 2v4M16 2v4M3 8h18v13a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8z"/><path d="M3 13h18"/></svg>
+          <span>Bugs &amp; Erros</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <button type="button" class="btn btn-secondary sidebar-back-admin" id="btnVoltarKanban" style="display:none;">← Voltar para o Kanban</button>
+        <div class="sidebar-user">
+          <span class="avatar user-initial">?</span>
+          <span class="user-meta"><strong class="user-name-text"></strong><small class="user-role-text"></small></span>
+        </div>
+      </div>
+    </aside>
+
+    <div class="main-area">
+      <header class="topbar">
+        <div class="topbar-left">
+          <h1 class="page-title" id="pageTitle">Quadro Kanban</h1>
+          <p class="page-subtitle">Organize seu trabalho, um cartão por vez.</p>
         </div>
         <button class="btn btn-primary" id="btnNovaTarefa">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <line x1="12" y1="5" x2="12" y2="19"/>
-            <line x1="5" y1="12" x2="19" y2="12"/>
-          </svg>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
           <span>Nova Tarefa</span>
         </button>
-      </div>
-    </header>
+      </header>
 
-    <div class="stats-bar" id="statsBar">
-      <div class="stat-item">
-        <span class="stat-value" id="statTotal">0</span>
-        <span class="stat-label">Total</span>
-      </div>
-      <div class="stat-item">
-        <span class="stat-value" id="statAtrasadas">0</span>
-        <span class="stat-label">Atrasadas</span>
-      </div>
-      <div class="stat-item">
-        <span class="stat-value" id="statConcluidas">0</span>
-        <span class="stat-label">Concluídas</span>
-      </div>
-      <div class="stat-item">
-        <span class="stat-value" id="statUrgentes">0</span>
-        <span class="stat-label">Urgentes</span>
-      </div>
+      <section class="view board-view" id="boardView">
+        <div class="stats-bar" id="statsBar">
+          <div class="stat-item"><span class="stat-value" id="statTotal">0</span><span class="stat-label">Total</span></div>
+          <div class="stat-item"><span class="stat-value" id="statAtrasadas">0</span><span class="stat-label">Atrasadas</span></div>
+          <div class="stat-item"><span class="stat-value" id="statConcluidas">0</span><span class="stat-label">Concluídas</span></div>
+          <div class="stat-item"><span class="stat-value" id="statUrgentes">0</span><span class="stat-label">Urgentes</span></div>
+        </div>
+        <main class="kanban-board" id="kanbanBoard"></main>
+      </section>
+
+      <section class="view dashboard-view" id="dashboardView" style="display:none;">
+        <div class="dashboard-header">
+          <div class="dashboard-filters">
+            <div class="filter-group">
+              <label for="dashPeriodo">Período</label>
+              <select id="dashPeriodo" aria-label="Filtrar por período">
+                <option value="today">Hoje</option>
+                <option value="yesterday">Ontem</option>
+                <option value="7d" selected>Últimos 7 dias</option>
+                <option value="30d">Últimos 30 dias</option>
+                <option value="this_month">Este mês</option>
+                <option value="last_month">Mês anterior</option>
+                <option value="custom">Personalizado</option>
+              </select>
+            </div>
+            <div class="filter-group custom-dates" id="dashCustomDates" style="display:none;">
+              <div class="date-inputs">
+                <label for="dashStartDate">Início</label>
+                <input type="date" id="dashStartDate" aria-label="Data inicial">
+                <label for="dashEndDate">Fim</label>
+                <input type="date" id="dashEndDate" aria-label="Data final">
+              </div>
+            </div>
+            <button type="button" class="btn btn-secondary" id="dashAtualizar" title="Recarregar dashboard">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 4v6h-6"/><path d="M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+              <span>Atualizar</span>
+            </button>
+          </div>
+          <div class="dashboard-error" id="dashboardError" style="display:none;" role="alert"></div>
+        </div>
+
+        <div class="dashboard-loading" id="dashboardLoading" style="display:none;">
+          <svg class="spinner" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10" stroke-opacity="0.25"/><path d="M12 2a10 10 0 0 1 10 10" stroke-linecap="round"/></svg>
+          <span>Carregando dashboard...</span>
+        </div>
+
+        <div class="dashboard-empty" id="dashboardEmpty" style="display:none;">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
+          <h3>Nenhuma tarefa neste período</h3>
+          <p>Não há dados para exibir nos indicadores e gráficos.</p>
+        </div>
+
+        <section class="dashboard-indicadores" id="dashboardIndicadores" style="display:none;">
+          <h2>Indicadores</h2>
+          <div class="indicadores-grid" id="indicadoresGrid"></div>
+        </section>
+
+        <section class="dashboard-graficos" id="dashboardGraficos" style="display:none;">
+          <h2>Gráficos</h2>
+          <div class="graficos-grid">
+            <div class="grafico-card">
+              <h3>Evolução: Criadas vs Concluídas</h3>
+              <canvas id="graficoEvolucao"></canvas>
+            </div>
+            <div class="grafico-card">
+              <h3>Distribuição por Status</h3>
+              <canvas id="graficoStatus"></canvas>
+            </div>
+            <div class="grafico-card">
+              <h3>Distribuição por Prioridade</h3>
+              <canvas id="graficoPrioridade"></canvas>
+            </div>
+            <div class="grafico-card">
+              <h3>Distribuição por Categoria</h3>
+              <canvas id="graficoCategoria"></canvas>
+            </div>
+            <div class="grafico-card">
+              <h3>Evolução da Produtividade</h3>
+              <canvas id="graficoProdutividade"></canvas>
+            </div>
+            <div class="grafico-card">
+              <h3>Concluídas: Dentro vs Fora do Prazo</h3>
+              <canvas id="graficoPrazo"></canvas>
+            </div>
+          </div>
+        </section>
+      </section>
+
+      <section class="view config-view" id="configView" style="display:none;">
+        <div class="settings-stack">
+          <div class="settings-row">
+            <div class="settings-info">
+              <h2>Conta</h2>
+              <p>Seu nome, e-mail e como você aparece no sistema.</p>
+            </div>
+            <div class="settings-card">
+              <form id="cfgFormConta" class="settings-form">
+                <div class="account-head">
+                  <span class="avatar avatar-lg user-initial">?</span>
+                  <span><strong id="cfgNomeAtual" class="user-name-text"></strong><br><small id="cfgEmailAtual"></small></span>
+                </div>
+                <div class="form-group">
+                  <label for="cfgNomeCompleto">Nome completo</label>
+                  <input type="text" id="cfgNomeCompleto" autocomplete="name">
+                </div>
+                <div class="form-group">
+                  <label for="cfgEmail">E-mail</label>
+                  <input type="email" id="cfgEmail" autocomplete="email">
+                </div>
+                <div class="card-actions"><button type="submit" class="btn btn-primary">Salvar</button></div>
+              </form>
+            </div>
+          </div>
+
+          <div class="settings-row">
+            <div class="settings-info">
+              <h2>Segurança</h2>
+              <p>Senha da conta e sessão atual neste dispositivo.</p>
+            </div>
+            <div class="settings-card">
+              <form id="cfgFormSenha" class="settings-form">
+                <div class="form-group">
+                  <label for="cfgNovaSenha">Nova senha</label>
+                  <input type="password" id="cfgNovaSenha" placeholder="Mínimo de 6 caracteres" autocomplete="new-password">
+                </div>
+                <div class="form-group">
+                  <label for="cfgConfirmarSenha">Confirmar nova senha</label>
+                  <input type="password" id="cfgConfirmarSenha" placeholder="Repita a nova senha" autocomplete="new-password">
+                </div>
+                <div class="card-actions"><button type="submit" class="btn btn-secondary">Trocar senha</button></div>
+              </form>
+              <hr>
+              <div class="session-row">
+                <div><strong>Sessão</strong><p>Encerra o acesso neste navegador e volta para o login.</p></div>
+                <button type="button" class="btn btn-danger-outline" id="btnLogout">Sair da conta</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="settings-row" id="secaoAdministracao" style="display:none;">
+            <div class="settings-info">
+              <h2>Administração</h2>
+              <p>Usuários, permissões e indicadores gerais do sistema.</p>
+            </div>
+            <div class="settings-card admin-entry-card">
+              <div>
+                <strong>Painel Admin</strong>
+                <p>Gerencie usuários cadastrados e veja o resumo do sistema.</p>
+              </div>
+              <button type="button" class="btn btn-primary" id="btnAbrirAdmin">Abrir <span aria-hidden="true">→</span></button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="view admin-view" id="adminView" style="display:none;">
+        <div class="admin-content">
+            <div class="admin-error" id="adminError" style="display:none;" role="alert"></div>
+
+            <section class="admin-tab-panel" data-admin-panel="dashboard">
+              <div class="admin-stats admin-stats-4">
+                <div class="admin-stat"><span class="stat-value" id="dashTotalTarefas">—</span><span class="stat-label">Total de Tarefas</span></div>
+                <div class="admin-stat"><span class="stat-value" id="dashConcluidas">—</span><span class="stat-label">Concluídas</span></div>
+                <div class="admin-stat"><span class="stat-value" id="dashAtrasadas">—</span><span class="stat-label">Atrasadas</span></div>
+                <div class="admin-stat"><span class="stat-value" id="dashTotalUsuarios">—</span><span class="stat-label">Total de Usuários</span></div>
+              </div>
+              <div class="admin-table-card">
+                <div class="admin-table-head">
+                  <div>
+                    <h3>Todas as Tarefas do Sistema</h3>
+                    <p class="admin-table-sub" id="contadorTarefasAdmin"></p>
+                  </div>
+                  <div class="admin-filter">
+                    <label for="filtroUsuarioAdmin">Filtrar por usuário</label>
+                    <select id="filtroUsuarioAdmin"><option value="">Todos os usuários</option></select>
+                  </div>
+                </div>
+                <div class="table-wrap">
+                  <table class="admin-table">
+                    <thead><tr><th>Título</th><th>Dono</th><th>Status</th><th>Prioridade</th><th>Prazo</th></tr></thead>
+                    <tbody id="tabelaAdminTarefas"></tbody>
+                  </table>
+                </div>
+              </div>
+            </section>
+            <section class="admin-tab-panel" data-admin-panel="usuarios" style="display:none;">
+              <div class="admin-stats">
+                <div class="admin-stat"><span class="stat-value" id="usuariosAtivosAgora">—</span><span class="stat-label">Usuários Ativos Agora</span></div>
+                <div class="admin-stat"><span class="stat-value" id="usuariosTotalCadastrados">—</span><span class="stat-label">Total Cadastrados</span></div>
+                <div class="admin-stat"><span class="stat-value" id="usuariosInativos">—</span><span class="stat-label">Inativos</span></div>
+              </div>
+              <div class="admin-table-card">
+                <h3>Usuários Cadastrados</h3>
+                <div class="table-wrap">
+                  <table class="admin-table">
+                    <thead><tr><th>Nome</th><th>Status</th><th>Papel</th><th>Total de Tarefas</th><th>Ações</th></tr></thead>
+                    <tbody id="tabelaAdminUsuarios"></tbody>
+                  </table>
+                </div>
+              </div>
+            </section>
+            <section class="admin-tab-panel" data-admin-panel="ao-vivo" style="display:none;">
+              <div class="admin-live-head">
+                <div>
+                  <h3>Usuários conectados agora</h3>
+                  <p class="admin-table-sub" id="liveAtualizadoEm">Atualizando a cada 5 segundos…</p>
+                </div>
+                <div class="admin-live-actions">
+                  <button type="button" class="btn btn-secondary btn-sm" id="btnAtualizarAoVivo" title="Recarregar atividade ao vivo agora">↻ Atualizar</button>
+                  <span class="live-dot" aria-hidden="true"></span>
+                </div>
+              </div>
+              <div class="admin-table-card">
+                <div class="table-wrap">
+                  <table class="admin-table">
+                    <thead><tr><th>Nome</th><th>E-mail</th><th>Aba Atual</th><th>Última atividade</th><th>Req/min</th></tr></thead>
+                    <tbody id="tabelaAoVivoUsuarios"></tbody>
+                  </table>
+                </div>
+              </div>
+              <div class="live-console-card">
+                <div class="live-console-head">
+                  <strong>Console ao vivo</strong>
+                  <span id="liveConsoleContador">—</span>
+                </div>
+                <div class="live-console" id="consoleAoVivo" aria-live="polite"></div>
+              </div>
+            </section>
+            <section class="admin-tab-panel" data-admin-panel="ultimas-acoes" style="display:none;">
+              <div class="admin-filters-row">
+                <div class="admin-filter admin-filter-busca">
+                  <label for="filtroAcoesBusca">Buscar por usuário (nome ou e-mail)</label>
+                  <input type="search" id="filtroAcoesBusca" placeholder="Ex: Samuel, admin@sistema.com…">
+                </div>
+                <div class="admin-filter">
+                  <label for="filtroAcoesPeriodo">Período</label>
+                  <select id="filtroAcoesPeriodo">
+                    <option value="dia">Dia</option>
+                    <option value="semana" selected>Semana</option>
+                    <option value="mes">Mês</option>
+                  </select>
+                </div>
+                <button type="button" class="btn btn-secondary" id="btnAtualizarAcoes" title="Recarregar últimas ações agora">↻ Atualizar</button>
+                <button type="button" class="btn btn-secondary" id="btnLimparFiltrosAcoes">Limpar filtros</button>
+              </div>
+              <p class="admin-table-sub" id="contadorAcoes"></p>
+              <div class="acoes-groups" id="listaUltimasAcoes"></div>
+            </section>
+            <section class="admin-tab-panel" data-admin-panel="bugs" style="display:none;">
+              <div class="admin-table-card">
+                <div class="admin-table-head">
+                  <div>
+                    <h3>Bugs &amp; Erros do Sistema</h3>
+                    <p class="admin-table-sub" id="contadorBugs"></p>
+                  </div>
+                </div>
+                <div class="table-wrap">
+                  <table class="admin-table">
+                    <thead><tr><th>Data/Hora</th><th>Tipo / Severidade</th><th>Usuário / E-mail</th><th>Motivo detalhado</th></tr></thead>
+                    <tbody id="tabelaBugs"></tbody>
+                  </table>
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
+      </section>
     </div>
-
-    <main class="kanban-board" id="kanbanBoard"></main>
+  </div>
 
     <div class="modal-overlay" id="modalOverlay">
       <div class="modal">
@@ -127,6 +426,13 @@
               </select>
             </div>
           </div>
+          
+          <!-- Histórico de Movimentações (apenas no modo edição) -->
+          <section id="modalHistorico" class="modal-historico" style="display:none;">
+            <h3>Histórico de Movimentações</h3>
+            <div id="historicoLista" class="historico-lista"></div>
+          </section>
+          
           <div class="modal-actions">
             <button type="button" class="btn btn-secondary" id="btnCancelar">Cancelar</button>
             <button type="submit" class="btn btn-primary" id="btnSalvar">
