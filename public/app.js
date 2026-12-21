@@ -685,7 +685,10 @@ async function atualizarTarefa(id, dados) {
   var resultado = await apiRequest(API_URL + '/' + id, { method: 'PUT', body: dados });
   if (!resultado.ok) {
     var msgAtualizar = (resultado.body.erros && resultado.body.erros.join('. ')) || resultado.body.erro || 'Erro ao atualizar a tarefa.';
-    throw new Error(msgAtualizar);
+    var erroAtualizar = new Error(msgAtualizar);
+    erroAtualizar.status = resultado.status;
+    if (resultado.status === 404) await carregarTarefas(false);
+    throw erroAtualizar;
   }
   var corpo = resultado.body;
   var achouCompleta = false;
@@ -706,10 +709,13 @@ async function mudarStatus(id, novoStatus, silencioso) {
   tarefa.status = novoStatus;
   renderizar();
   try {
-    // Envia apenas o status para o servidor, não a tarefa completa
-    await atualizarTarefa(id, { status: novoStatus });
+    await atualizarTarefa(id, montarPayload(tarefa));
     if (!silencioso) mostrarToast('Tarefa movida para "' + (STATUS_LABELS[novoStatus] || novoStatus) + '".', 'success');
   } catch (erro) {
+    if (erro.status === 404) {
+      mostrarToast('A tarefa não está mais disponível. O quadro foi atualizado.', 'warning');
+      return;
+    }
     tarefa.status = anterior;
     renderizar();
     console.error(erro);
@@ -719,7 +725,12 @@ async function mudarStatus(id, novoStatus, silencioso) {
 
 async function excluirTarefa(id) {
   var resultado = await apiRequest(API_URL + '/' + id, { method: 'DELETE' });
-  if (!resultado.ok) throw new Error('Erro ao excluir a tarefa.');
+  if (!resultado.ok) {
+    var erroExcluir = new Error(resultado.body.erro || 'Erro ao excluir a tarefa.');
+    erroExcluir.status = resultado.status;
+    if (resultado.status === 404) await carregarTarefas(false);
+    throw erroExcluir;
+  }
   todasTarefas = todasTarefas.filter(function (t) { return String(t.id) !== String(id); });
   sincronizarListasLocais();
 }
@@ -907,6 +918,11 @@ async function aoSalvar(evento) {
     }
     fecharModal();
   } catch (erro) {
+    if (erro.status === 404) {
+      fecharModal();
+      mostrarToast('A tarefa não está mais disponível. O quadro foi atualizado.', 'warning');
+      return;
+    }
     console.error(erro);
     mostrarToast(erro.message || 'Erro ao salvar a tarefa.', 'error');
   } finally {
@@ -985,6 +1001,10 @@ function aplicarAcoesCards() {
         excluirTarefa(idExcluir)
           .then(function () { mostrarToast('Tarefa excluída com sucesso!', 'success'); })
           .catch(function (erro) {
+            if (erro.status === 404) {
+              mostrarToast('A tarefa já não estava disponível. O quadro foi atualizado.', 'warning');
+              return;
+            }
             console.error(erro);
             mostrarToast(erro.message || 'Erro ao excluir a tarefa.', 'error');
           });
@@ -2050,6 +2070,12 @@ function renderizarGraficos(graficos, periodo) {
 
 async function init() {
   aplicarTema('dark');
+  window.addEventListener('tasks:changed', function () {
+    if (!usuarioAtual) return;
+    carregarTarefas(false);
+    var dashboardView = $('#dashboardView');
+    if (dashboardView && dashboardView.style.display !== 'none') carregarDashboard();
+  });
   var btnNova = $('#btnNovaTarefa');
   if (btnNova) btnNova.addEventListener('click', function () { abrirModal('criar', null); });
 

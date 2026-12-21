@@ -503,18 +503,19 @@
     card.appendChild(counts);
     var errors = element('ul', 'bulk-job-errors');
     card.appendChild(errors);
-    var refresh = element('button', 'btn btn-secondary btn-sm bulk-job-refresh', 'Atualizar página');
-    refresh.type = 'button';
-    refresh.hidden = true;
-    refresh.addEventListener('click', function () { window.location.reload(); });
-    card.appendChild(refresh);
     host.prepend(card);
     showNotice((label || 'Operação em massa') + ' iniciada. Job #' + jobId, 'info');
 
-    var state = { timer: null, stopped: false, status: status, progressBar: progressBar, counts: counts, errors: errors, refresh: refresh };
+    var state = {
+      timer: null,
+      stopped: false,
+      refreshTriggered: false,
+      status: status,
+      progressBar: progressBar,
+      counts: counts,
+      errors: errors
+    };
     close.addEventListener('click', function () {
-      state.stopped = true;
-      if (state.timer) window.clearTimeout(state.timer);
       card.remove();
     });
     pollJob(jobId, state);
@@ -558,7 +559,6 @@
       state.errors.appendChild(element('li', '', 'Há itens com falha. Consulte os detalhes do job para ver os erros.'));
     }
     var terminal = ['concluido', 'concluido_parcialmente', 'falhou', 'cancelado'].includes(job.status);
-    if (terminal) state.refresh.hidden = false;
     return terminal;
   }
 
@@ -589,6 +589,10 @@
         throw error;
       }
       terminal = renderJob(await response.json(), state);
+      if (terminal && !state.refreshTriggered) {
+        state.refreshTriggered = true;
+        window.dispatchEvent(new Event('tasks:changed'));
+      }
     } catch (error) {
       state.status.textContent = error.message || 'Falha ao consultar o progresso; tentando novamente...';
     }

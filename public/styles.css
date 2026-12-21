@@ -1402,8 +1402,6 @@ input[type="date"] { color-scheme: dark; }
   font-size: 12px;
 }
 .bulk-job-errors:empty { display: none; }
-.bulk-job-refresh { margin-top: 8px; }
-.bulk-job-refresh[hidden] { display: none; }
 .bulk-notice-host {
   position: fixed;
   z-index: 130;
