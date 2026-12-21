@@ -110,6 +110,7 @@ async function initializeDatabase() {
   await pool.query('DELETE FROM revoked_tokens WHERE expires_at <= NOW()');
 
   await createIntegrationsTable();
+  await createProcessingJobsTables();
 }
 
 // New tables for integrations tracking
@@ -271,6 +272,47 @@ async function createIntegrationsTable() {
   `);
   await pool.query('ALTER TABLE integration_logs ALTER COLUMN user_id SET NOT NULL');
   await pool.query('ALTER TABLE integration_logs ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT NOW()');
+}
+
+async function createProcessingJobsTables() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS processing_jobs (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
+      type TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'aguardando'
+        CHECK (status IN ('aguardando', 'processando', 'concluido', 'concluido_parcialmente', 'falhou', 'cancelado')),
+      total_items INTEGER NOT NULL DEFAULT 0,
+      processed_items INTEGER NOT NULL DEFAULT 0,
+      success_items INTEGER NOT NULL DEFAULT 0,
+      failed_items INTEGER NOT NULL DEFAULT 0,
+      progress INTEGER NOT NULL DEFAULT 0 CHECK (progress BETWEEN 0 AND 100),
+      execution_time_ms INTEGER NOT NULL DEFAULT 0,
+      payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+      attempt_history JSONB NOT NULL DEFAULT '[]'::jsonb,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      started_at TIMESTAMPTZ,
+      finished_at TIMESTAMPTZ
+    )
+  `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS processing_job_items (
+      id SERIAL PRIMARY KEY,
+      job_id INTEGER NOT NULL REFERENCES processing_jobs(id) ON DELETE CASCADE,
+      item_index INTEGER NOT NULL,
+      item_data JSONB NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pendente'
+        CHECK (status IN ('pendente', 'processando', 'concluido', 'falhou')),
+      attempts INTEGER NOT NULL DEFAULT 0,
+      last_error TEXT,
+      idempotency_key VARCHAR(255) UNIQUE,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE (job_id, item_index)
+    )
+  `);
+  await pool.query('CREATE INDEX IF NOT EXISTS idx_processing_jobs_user_created ON processing_jobs (user_id, created_at DESC)');
+  await pool.query('CREATE INDEX IF NOT EXISTS idx_processing_jobs_status_created ON processing_jobs (status, created_at)');
+  await pool.query('CREATE INDEX IF NOT EXISTS idx_processing_job_items_job_status ON processing_job_items (job_id, status, item_index)');
 }
 
 function temporaryAdminPassword() {

@@ -75,6 +75,8 @@ const tarefaRoutes = require('./routes/tarefa.routes');
 const dashboardRoutes = require('./routes/dashboard.routes');
 const adminRoutes = require('./routes/admin.routes');
 const integrationRoutes = require('./routes/integrationRoutes');
+const queueRoutes = require('./routes/queueRoutes');
+const { recoverInterruptedJobs } = require('./services/queueService');
 const { autenticar } = require('./middlewares/auth');
 const { validatePresenca } = require('./validators');
 const { postPresenca } = require('./controllers/auth.controller');
@@ -84,6 +86,7 @@ app.use('/api/tarefas', tarefaRoutes);
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/integrations', integrationRoutes);
+app.use('/api/queues', queueRoutes);
 
 // POST /api/presenca - Rota direta (não sob /api/auth)
 app.post('/api/presenca', autenticar, (req, res, next) => {
@@ -108,6 +111,7 @@ app.use('/api', (req, res) => {
 async function inicializar() {
   await initializeDatabase();
   await seedAdmin();
+  await recoverInterruptedJobs();
   console.log('Banco de dados inicializado e admin seed verificado');
 }
 
