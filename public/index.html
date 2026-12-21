@@ -58,6 +58,10 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.2 2.2M16.9 16.9l2.2 2.2M19.1 4.9l-2.2 2.2M7.1 16.9l-2.2 2.2"/></svg>
           <span>Configurações</span>
         </button>
+        <button type="button" class="nav-item" data-nav="integrations">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.07 0l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.07 0l-3 3A5 5 0 0 0 11 21.07l1.71-1.71"/></svg>
+          <span>Integrações</span>
+        </button>
       </nav>
 
       <nav class="sidebar-nav admin-nav-main" id="navAdmin" aria-label="Painel Admin" style="display:none;" role="tablist">
@@ -256,6 +260,75 @@
               <button type="button" class="btn btn-primary" id="btnAbrirAdmin">Abrir <span aria-hidden="true">→</span></button>
             </div>
           </div>
+        </div>
+      </section>
+
+      <section class="view integrations-view" id="integrationsView" style="display:none;" aria-labelledby="integrationsTitle">
+        <div class="integration-heading">
+          <div>
+            <h2 id="integrationsTitle">Conexões e automações</h2>
+            <p>Gerencie seus webhooks e APIs externas em um só lugar.</p>
+          </div>
+          <button type="button" class="btn btn-primary" id="integrationNewButton">
+            <span aria-hidden="true">+</span> Nova integração
+          </button>
+        </div>
+
+        <div class="integration-feedback" id="integrationFeedback" role="status" aria-live="polite" hidden></div>
+
+        <section class="integration-form-card" aria-labelledby="integrationFormTitle">
+          <div class="integration-form-heading">
+            <div>
+              <h3 id="integrationFormTitle">Adicionar integração</h3>
+              <p>As credenciais são armazenadas de forma privada e exibidas mascaradas.</p>
+            </div>
+          </div>
+          <form id="integrationForm" class="integration-form">
+            <div class="form-row">
+              <div class="form-group">
+                <label for="integrationType">Tipo</label>
+                <select id="integrationType" name="tipo" required>
+                  <option value="discord">Discord Webhook</option>
+                  <option value="externa">API Externa - BrasilAPI / Custom</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="integrationName">Nome</label>
+                <input id="integrationName" name="nome" type="text" maxlength="120" required placeholder="Ex.: Alertas do time">
+              </div>
+            </div>
+
+            <div class="form-group" id="integrationWebhookGroup">
+              <label for="integrationWebhook">URL do Webhook</label>
+              <input id="integrationWebhook" name="webhook_url" type="url" autocomplete="off" placeholder="https://discord.com/api/webhooks/...">
+              <small id="integrationWebhookHelp" class="integration-field-help">Cole a URL do webhook do Discord.</small>
+            </div>
+
+            <div id="integrationExternalFields" hidden>
+              <div class="form-group">
+                <label for="integrationApiUrl">Endpoint da API</label>
+                <input id="integrationApiUrl" name="api_url" type="url" autocomplete="url" placeholder="https://brasilapi.com.br/api/cep/v1/01001000">
+              </div>
+              <div class="form-group">
+                <label for="integrationApiKey">Chave da API <span class="integration-optional">(opcional)</span></label>
+                <input id="integrationApiKey" name="api_key" type="password" autocomplete="new-password" placeholder="Bearer token ou chave da API">
+                <small id="integrationApiKeyHelp" class="integration-field-help">Deixe vazio se o endpoint não exigir chave.</small>
+              </div>
+            </div>
+
+            <div class="integration-form-actions">
+              <button type="button" class="btn btn-secondary" id="integrationCancelEdit" hidden>Cancelar edição</button>
+              <button type="submit" class="btn btn-primary" id="integrationSaveButton">Salvar integração</button>
+            </div>
+          </form>
+        </section>
+
+        <div class="integration-list-heading">
+          <h3>Suas integrações</h3>
+          <button type="button" class="btn btn-secondary btn-sm" id="integrationRefreshButton">Atualizar lista</button>
+        </div>
+        <div class="integration-list" id="integrationList" aria-live="polite">
+          <div class="empty-state">Carregando integrações...</div>
         </div>
       </section>
 
@@ -462,5 +535,6 @@
   </div>
 
   <script src="app.js"></script>
+  <script src="pages/integrations.js"></script>
 </body>
 </html>
