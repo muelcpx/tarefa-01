@@ -1358,7 +1358,9 @@ input[type="date"] { color-scheme: dark; }
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
   box-shadow: var(--shadow-lg);
+  transition: opacity .22s ease, transform .22s ease;
 }
+.bulk-job-card.is-dismissing { opacity: 0; transform: translateY(8px); }
 .bulk-job-header {
   display: flex;
   align-items: flex-start;
@@ -1786,7 +1788,7 @@ input[type="date"] { color-scheme: dark; }
   gap: 14px;
 }
 
-.indicador-card {
+.indicator-card {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -1799,7 +1801,7 @@ input[type="date"] { color-scheme: dark; }
   transition: var(--transition);
 }
 
-.indicador-card::before {
+.indicator-card::before {
   content: "";
   position: absolute;
   inset: 0 auto 0 0;
@@ -1807,25 +1809,25 @@ input[type="date"] { color-scheme: dark; }
   background: var(--primary);
 }
 
-.indicador-card:hover {
+.indicator-card:hover {
   transform: translateY(-2px);
   box-shadow: var(--shadow-md);
   border-color: var(--border-strong);
 }
 
-.indicador-card.total::before { background: var(--primary); }
-.indicador-card.pendentes::before { background: var(--text-faint); }
-.indicador-card.em_desenvolvimento::before { background: var(--info); }
-.indicador-card.em_revisao::before { background: var(--warning); }
-.indicador-card.concluidas::before { background: var(--success); }
-.indicador-card.atrasadas::before { background: var(--danger); }
-.indicador-card.urgentes::before { background: var(--danger); }
-.indicador-card.taxa_conclusao::before { background: var(--purple); }
-.indicador-card.taxa_atraso::before { background: var(--warning); }
-.indicador-card.media_concluidas_por_dia::before { background: var(--info); }
-.indicador-card.tempo_medio_conclusao_horas::before { background: var(--purple); }
+.indicator-card.total::before { background: var(--primary); }
+.indicator-card.pendentes::before { background: var(--text-faint); }
+.indicator-card.em_desenvolvimento::before { background: var(--info); }
+.indicator-card.em_revisao::before { background: var(--warning); }
+.indicator-card.concluidas::before { background: var(--success); }
+.indicator-card.atrasadas::before { background: var(--danger); }
+.indicator-card.urgentes::before { background: var(--danger); }
+.indicator-card.taxa_conclusao::before { background: var(--purple); }
+.indicator-card.taxa_atraso::before { background: var(--warning); }
+.indicator-card.media_concluidas_por_dia::before { background: var(--info); }
+.indicator-card.tempo_medio_conclusao_horas::before { background: var(--purple); }
 
-.indicador-card .indicador-valor {
+.indicator-card .indicator-value {
   font-size: 28px;
   font-weight: 800;
   line-height: 1.1;
@@ -1833,13 +1835,13 @@ input[type="date"] { color-scheme: dark; }
   color: var(--text);
 }
 
-.indicador-card .indicador-valor.insuficiente {
+.indicator-card .indicator-value.insuficiente {
   font-size: 13px;
   font-weight: 600;
   color: var(--text-muted);
 }
 
-.indicador-card .indicador-label {
+.indicator-card .indicator-label {
   font-size: 12px;
   font-weight: 600;
   letter-spacing: .04em;

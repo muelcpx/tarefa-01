@@ -508,15 +508,22 @@
 
     var state = {
       timer: null,
+      dismissTimer: null,
+      removeTimer: null,
       stopped: false,
       refreshTriggered: false,
+      card: card,
+      host: host,
       status: status,
       progressBar: progressBar,
       counts: counts,
       errors: errors
     };
     close.addEventListener('click', function () {
+      if (state.dismissTimer) window.clearTimeout(state.dismissTimer);
+      if (state.removeTimer) window.clearTimeout(state.removeTimer);
       card.remove();
+      if (!host.childElementCount) host.remove();
     });
     pollJob(jobId, state);
   }
@@ -592,6 +599,13 @@
       if (terminal && !state.refreshTriggered) {
         state.refreshTriggered = true;
         window.dispatchEvent(new Event('tasks:changed'));
+        state.dismissTimer = window.setTimeout(function () {
+          state.card.classList.add('is-dismissing');
+          state.removeTimer = window.setTimeout(function () {
+            state.card.remove();
+            if (!state.host.childElementCount) state.host.remove();
+          }, 220);
+        }, 1600);
       }
     } catch (error) {
       state.status.textContent = error.message || 'Falha ao consultar o progresso; tentando novamente...';

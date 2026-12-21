@@ -28,6 +28,7 @@ var STATUS_LABELS = {
 
 var tarefas = [];
 var todasTarefas = [];
+var statusUpdateStates = Object.create(null);
 var draggedId = null;
 var filtros = { busca: '', prioridade: '', categoria: '', status: '', dataInicio: '', dataFim: '', somenteAtrasadas: false };
 var usuarioAtual = null;
@@ -641,6 +642,48 @@ function renderizar() {
   aplicarDragAndDrop();
   aplicarAcoesCards();
 }
+
+function atualizarContagemColuna(status) {
+  var colunaEl = $('.kanban-column[data-status="' + status + '"]');
+  if (!colunaEl) return;
+  var container = $('.column-body', colunaEl);
+  if (!container) return;
+  var quantidade = container.querySelectorAll('.task-card').length;
+  var contador = $('.column-count', colunaEl);
+  if (contador) contador.textContent = quantidade;
+  var vazio = $('.empty-state', container);
+  if (quantidade === 0 && !vazio) {
+    vazio = document.createElement('div');
+    vazio.className = 'empty-state';
+    vazio.innerHTML = ICON_VAZIO + '<span>Nenhuma tarefa</span>';
+    container.appendChild(vazio);
+  } else if (quantidade > 0 && vazio) {
+    vazio.remove();
+  }
+}
+
+function renderizarMovimentoTarefa(tarefa, statusAnterior) {
+  var cards = document.querySelectorAll('.task-card');
+  var cardAtual = null;
+  cards.forEach(function (card) {
+    if (String(card.getAttribute('data-id')) === String(tarefa.id)) cardAtual = card;
+  });
+  if (cardAtual && cardAtual.parentNode) cardAtual.parentNode.removeChild(cardAtual);
+
+  tarefas = todasTarefas.filter(tarefaPassaNosFiltros);
+  if (tarefaPassaNosFiltros(tarefa)) {
+    var colunaDestino = $('.kanban-column[data-status="' + tarefa.status + '"]');
+    var containerDestino = colunaDestino && $('.column-body', colunaDestino);
+    if (containerDestino) containerDestino.appendChild(criarCard(tarefa));
+  }
+
+  atualizarContagemColuna(statusAnterior);
+  atualizarContagemColuna(tarefa.status);
+  atualizarEstatisticas();
+  atualizarContadorFiltros();
+  aplicarDragAndDrop();
+}
+
 /*__NEXT4__*/
 /* ---------- API ---------- */
 function sincronizarListasLocais() {
@@ -681,7 +724,7 @@ async function criarTarefa(dados) {
   return corpo;
 }
 
-async function atualizarTarefa(id, dados) {
+async function atualizarTarefa(id, dados, opcoes) {
   var resultado = await apiRequest(API_URL + '/' + id, { method: 'PUT', body: dados });
   if (!resultado.ok) {
     var msgAtualizar = (resultado.body.erros && resultado.body.erros.join('. ')) || resultado.body.erro || 'Erro ao atualizar a tarefa.';
@@ -693,10 +736,16 @@ async function atualizarTarefa(id, dados) {
   var corpo = resultado.body;
   var achouCompleta = false;
   for (var i = 0; i < todasTarefas.length; i++) {
-    if (String(todasTarefas[i].id) === String(id)) { todasTarefas[i] = corpo; achouCompleta = true; break; }
+    if (String(todasTarefas[i].id) === String(id)) {
+      var statusAtual = todasTarefas[i].status;
+      Object.assign(todasTarefas[i], corpo);
+      if (opcoes && opcoes.preservarStatus) todasTarefas[i].status = statusAtual;
+      achouCompleta = true;
+      break;
+    }
   }
   if (!achouCompleta) todasTarefas.push(corpo);
-  sincronizarListasLocais();
+  if (!opcoes || opcoes.atualizarTela !== false) sincronizarListasLocais();
   return corpo;
 }
 
@@ -707,19 +756,39 @@ async function mudarStatus(id, novoStatus, silencioso) {
   var anterior = tarefa.status;
   if (anterior === novoStatus) return;
   tarefa.status = novoStatus;
-  renderizar();
+  renderizarMovimentoTarefa(tarefa, anterior);
+  var dadosAtualizacao = montarPayload(tarefa);
+  var estado = statusUpdateStates[id];
+  if (!estado) {
+    estado = { promessa: Promise.resolve(), pendentes: 0, statusConfirmado: anterior };
+    statusUpdateStates[id] = estado;
+  }
+  estado.pendentes++;
+  var operacao = estado.promessa.catch(function () {}).then(function () {
+    return atualizarTarefa(id, dadosAtualizacao, { atualizarTela: false, preservarStatus: true });
+  }).then(function (resultado) {
+    estado.statusConfirmado = novoStatus;
+    return resultado;
+  });
+  estado.promessa = operacao;
   try {
-    await atualizarTarefa(id, montarPayload(tarefa));
-    if (!silencioso) mostrarToast('Tarefa movida para "' + (STATUS_LABELS[novoStatus] || novoStatus) + '".', 'success');
+    await operacao;
+    if (estado.promessa === operacao && !silencioso) {
+      mostrarToast('Tarefa movida para "' + (STATUS_LABELS[novoStatus] || novoStatus) + '".', 'success');
+    }
   } catch (erro) {
+    console.error(erro);
+    if (estado.promessa !== operacao) return;
     if (erro.status === 404) {
       mostrarToast('A tarefa não está mais disponível. O quadro foi atualizado.', 'warning');
       return;
     }
-    tarefa.status = anterior;
-    renderizar();
-    console.error(erro);
+    tarefa.status = estado.statusConfirmado;
+    sincronizarListasLocais();
     mostrarToast(erro.message || 'Não foi possível salvar a mudança de status.', 'error');
+  } finally {
+    estado.pendentes--;
+    if (estado.pendentes === 0 && estado.promessa === operacao) delete statusUpdateStates[id];
   }
 }
 
@@ -1804,7 +1873,7 @@ function criarCardIndicador(config, valor) {
   var displayValor = valorFormatado !== null ? valorFormatado + (config.suffix || '') : 'Dados insuficientes';
   var clsValor = valorFormatado !== null ? 'indicator-value' : 'indicator-value insuficiente';
   card.innerHTML =
-    '<span class="indicator-value ' + clsValor + '">' + escapeHTML(displayValor) + '</span>' +
+    '<span class="' + clsValor + '">' + escapeHTML(displayValor) + '</span>' +
     '<span class="indicator-label">' + escapeHTML(config.label) + '</span>';
   return card;
 }
