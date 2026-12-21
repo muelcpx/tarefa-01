@@ -74,6 +74,7 @@ const authRoutes = require('./routes/auth.routes');
 const tarefaRoutes = require('./routes/tarefa.routes');
 const dashboardRoutes = require('./routes/dashboard.routes');
 const adminRoutes = require('./routes/admin.routes');
+const integrationRoutes = require('./routes/integrationRoutes');
 const { autenticar } = require('./middlewares/auth');
 const { validatePresenca } = require('./validators');
 const { postPresenca } = require('./controllers/auth.controller');
@@ -82,6 +83,7 @@ app.use('/api/auth', authRoutes);
 app.use('/api/tarefas', tarefaRoutes);
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/admin', adminRoutes);
+app.use('/api/integrations', integrationRoutes);
 
 // POST /api/presenca - Rota direta (não sob /api/auth)
 app.post('/api/presenca', autenticar, (req, res, next) => {

@@ -108,6 +108,169 @@ async function initializeDatabase() {
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_task_history_task_id ON task_history (task_id)`);
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_task_history_created_at ON task_history (created_at DESC)`);
   await pool.query('DELETE FROM revoked_tokens WHERE expires_at <= NOW()');
+
+  await createIntegrationsTable();
+}
+
+// New tables for integrations tracking
+async function createIntegrationsTable() {
+  await pool.query(`
+    DO $$
+    DECLARE
+      integration_schema_is_legacy BOOLEAN := false;
+      logs_schema_is_legacy BOOLEAN := false;
+      table_to_archive TEXT;
+      archive_table TEXT;
+      should_archive BOOLEAN;
+      index_record RECORD;
+      sequence_name TEXT;
+      renamed_name TEXT;
+    BEGIN
+      IF to_regclass(format('%I.%I', current_schema(), 'integrations')) IS NOT NULL THEN
+        SELECT NOT (
+          EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = current_schema() AND table_name = 'integrations'
+              AND column_name = 'id' AND data_type = 'integer'
+          )
+          AND EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = current_schema() AND table_name = 'integrations'
+              AND column_name = 'user_id' AND data_type = 'integer'
+          )
+          AND EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = current_schema() AND table_name = 'integrations'
+              AND column_name IN ('tipo', 'nome', 'webhook_url', 'api_url', 'api_key', 'is_active')
+            GROUP BY table_name
+            HAVING COUNT(DISTINCT column_name) = 6
+          )
+        ) INTO integration_schema_is_legacy;
+      END IF;
+
+      IF to_regclass(format('%I.%I', current_schema(), 'integration_logs')) IS NOT NULL THEN
+        SELECT integration_schema_is_legacy OR NOT (
+          EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = current_schema() AND table_name = 'integration_logs'
+              AND column_name = 'integration_id' AND data_type = 'integer'
+          )
+          AND EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = current_schema() AND table_name = 'integration_logs'
+              AND column_name IN ('user_id', 'usuario_id') AND data_type = 'integer'
+          )
+          AND EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = current_schema() AND table_name = 'integration_logs'
+              AND column_name IN ('resultado', 'status_http', 'payload', 'erro', 'is_test', 'criado_em')
+            GROUP BY table_name
+            HAVING COUNT(DISTINCT column_name) = 6
+          )
+        ) INTO logs_schema_is_legacy;
+      END IF;
+
+      FOREACH table_to_archive IN ARRAY ARRAY['integration_logs', 'integrations'] LOOP
+        should_archive := CASE
+          WHEN table_to_archive = 'integration_logs' THEN logs_schema_is_legacy
+          ELSE integration_schema_is_legacy
+        END;
+        IF NOT should_archive
+          OR to_regclass(format('%I.%I', current_schema(), table_to_archive)) IS NULL THEN
+          CONTINUE;
+        END IF;
+
+        archive_table := table_to_archive || '_legacy';
+        IF to_regclass(format('%I.%I', current_schema(), archive_table)) IS NOT NULL THEN
+          RAISE EXCEPTION 'Cannot archive incompatible table %: % already exists',
+            table_to_archive, archive_table;
+        END IF;
+
+        sequence_name := pg_get_serial_sequence(
+          format('%I.%I', current_schema(), table_to_archive), 'id'
+        );
+        IF sequence_name IS NOT NULL THEN
+          renamed_name := left(archive_table || '_id_seq', 63);
+          IF to_regclass(format('%I.%I', current_schema(), renamed_name)) IS NOT NULL THEN
+            RAISE EXCEPTION 'Cannot archive sequence for table %: % already exists',
+              table_to_archive, renamed_name;
+          END IF;
+          EXECUTE format('ALTER SEQUENCE %s RENAME TO %I', sequence_name, renamed_name);
+        END IF;
+
+        FOR index_record IN
+          SELECT indexname FROM pg_indexes
+          WHERE schemaname = current_schema() AND tablename = table_to_archive
+        LOOP
+          renamed_name := left(index_record.indexname, 54) || '_legacy';
+          IF to_regclass(format('%I.%I', current_schema(), renamed_name)) IS NOT NULL THEN
+            RAISE EXCEPTION 'Cannot archive index for table %: % already exists',
+              table_to_archive, renamed_name;
+          END IF;
+          EXECUTE format(
+            'ALTER INDEX %I.%I RENAME TO %I',
+            current_schema(), index_record.indexname, renamed_name
+          );
+        END LOOP;
+
+        EXECUTE format(
+          'ALTER TABLE %I.%I RENAME TO %I',
+          current_schema(), table_to_archive, archive_table
+        );
+      END LOOP;
+    END $$;
+  `);
+
+  await pool.query(`CREATE TABLE IF NOT EXISTS integrations (
+    id SERIAL PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
+    tipo TEXT NOT NULL CHECK (tipo IN ('discord', 'externa')),
+    nome TEXT NOT NULL,
+    webhook_url TEXT,
+    api_url TEXT,
+    api_key TEXT,
+    is_active BOOLEAN NOT NULL DEFAULT true,
+    status TEXT NOT NULL DEFAULT 'pendente',
+    last_success_at TIMESTAMPTZ,
+    last_error TEXT,
+    created_at TIMESTAMP DEFAULT NOW(),
+    updated_at TIMESTAMP DEFAULT NOW()
+  )`);
+
+  await pool.query("ALTER TABLE integrations ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'pendente'");
+  await pool.query('ALTER TABLE integrations ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT NOW()');
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS integration_logs (
+      id SERIAL PRIMARY KEY,
+      integration_id INTEGER NOT NULL REFERENCES integrations(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
+      tipo TEXT,
+      mensagem TEXT,
+      resultado TEXT NOT NULL CHECK (resultado IN ('sucesso', 'falha')),
+      status_http INTEGER,
+      payload TEXT,
+      erro TEXT,
+      is_test BOOLEAN DEFAULT false,
+      criado_em TIMESTAMP DEFAULT NOW()
+    )`);
+
+  await pool.query(
+    'ALTER TABLE integration_logs ADD COLUMN IF NOT EXISTS user_id INTEGER REFERENCES usuarios(id) ON DELETE CASCADE'
+  );
+  await pool.query(`
+    DO $$ BEGIN
+      IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_name = 'integration_logs' AND column_name = 'usuario_id'
+      ) THEN
+        UPDATE integration_logs SET user_id = usuario_id WHERE user_id IS NULL;
+        ALTER TABLE integration_logs ALTER COLUMN usuario_id DROP NOT NULL;
+      END IF;
+    END $$;
+  `);
+  await pool.query('ALTER TABLE integration_logs ALTER COLUMN user_id SET NOT NULL');
+  await pool.query('ALTER TABLE integration_logs ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT NOW()');
 }
 
 function temporaryAdminPassword() {
