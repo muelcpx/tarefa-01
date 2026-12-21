@@ -11,7 +11,9 @@
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 
-const { pool, iniciarServidor } = require('../server');
+const { iniciarServidor } = require('../server');
+const { getPool } = require('../src/config/database');
+const pool = getPool();
 
 let server;
 let BASE;
@@ -23,6 +25,13 @@ let idTarefaA1 = null;
 let idTarefaA2 = null;
 let idTarefaB1 = null;
 const TS = Date.now();
+function prazoEmDias(dias) {
+  const data = new Date();
+  data.setUTCDate(data.getUTCDate() + dias);
+  return data.toISOString().slice(0, 10);
+}
+const prazoConcluida = prazoEmDias(1);
+const prazoEmDesenvolvimento = prazoEmDias(5);
 const emailA = 'dash-a-' + TS + '@exemplo.com';
 const emailB = 'dash-b-' + TS + '@exemplo.com';
 const senhaA = 'SenhaTeste@123';
@@ -170,7 +179,7 @@ test('dashboard: cria tarefas de A para testar indicadores', async () => {
     body: {
       titulo: 'Tarefa concluída A1',
       descricao: 'Para testar dashboard',
-      prazo: '2026-12-20',
+      prazo: prazoConcluida,
       prioridade: 'alta',
       categoria: 'Testes',
       status: 'a_fazer'
@@ -185,7 +194,7 @@ test('dashboard: cria tarefas de A para testar indicadores', async () => {
     body: {
       titulo: 'Tarefa concluída A1',
       descricao: 'Para testar dashboard',
-      prazo: '2026-12-20',
+      prazo: prazoConcluida,
       prioridade: 'alta',
       categoria: 'Testes',
       status: 'concluido'
@@ -200,7 +209,7 @@ test('dashboard: cria tarefas de A para testar indicadores', async () => {
     body: {
       titulo: 'Tarefa em dev A2',
       descricao: 'Para testar dashboard',
-      prazo: '2026-12-25',
+      prazo: prazoEmDesenvolvimento,
       prioridade: 'urgente',
       categoria: 'Desenvolvimento',
       status: 'em_desenvolvimento'
