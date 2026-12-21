@@ -1,50 +1,77 @@
-# Relatório Técnico de Entrega — Desafio 003
-
-## Sistema Web de Gestão de Tarefas (Kanban) — Arquitetura Modular & Dashboard Analítico
-
-Relatório técnico detalhado de entrega do Desafio 003: nova arquitetura modularizada em camadas, comparativo estrutural, documentação exata dos 11 indicadores e 6 gráficos do Dashboard, relatório de testes automatizados, dificuldades e soluções encontradas, e justificativa das decisões técnicas tomadas.
+# Relatório de Entrega — Desafio 003
+**Branch:** `feature/dashboard-arquitetura`
 
 ---
 
-## Sumário
-
-- [1. Visão Geral da Entrega](#1-visão-geral-da-entrega)
-- [2. Diagrama da Nova Arquitetura](#2-diagrama-da-nova-arquitetura)
-- [3. Comparativo Detalhado: Estrutura Anterior vs. Nova Estrutura](#3-comparativo-detalhado-estrutura-anterior-vs-nova-estrutura)
-- [4. Documentação dos Critérios de Cálculo (11 Indicadores e 6 Gráficos)](#4-documentação-dos-critérios-de-cálculo-11-indicadores-e-6-gráficos)
-- [5. Relatório dos Testes Realizados](#5-relatório-dos-testes-realizados)
-- [6. Relatório das Dificuldades e Soluções](#6-relatório-das-dificuldades-e-soluções)
-- [7. Decisões Técnicas Tomadas](#7-decisões-técnicas-tomadas)
-- [8. Conclusão e Próximos Passos](#8-conclusão-e-próximos-passos)
-
----
-
-## 1. Visão Geral da Entrega
-
-O **Desafio 003** representa uma evolução estrutural e analítica profunda do sistema **Kanban Tasks**. A aplicação foi totalmente modularizada no backend (separando rotas, controladores, serviços, validadores e utilitários), recebeu um **Dashboard Analítico completo** com 11 indicadores em tempo real e 6 conjuntos de dados para gráficos, histórico detalhado de movimentações para auditoria, isolamento reforçado de segurança entre usuários (comum vs. admin) e expansão da suíte de testes automatizados para **44 testes** (100% passando).
-
-### Principais Entregas do Desafio 003:
-1. **Arquitetura Modular em Camadas (`src/`)**: Roteamento, Controllers, Services, Middlewares e Repositório (PostgreSQL via `pg`).
-2. **Dashboard Analítico (`GET /api/dashboard`)**: 11 indicadores e 6 gráficos calculados sob demanda com suporte a múltiplos filtros de período (`today`, `7d`, `30d`, `this_month`, `last_month`, `custom`).
-3. **Histórico de Auditoria (`GET /api/tarefas/:id/historico`)**: Rastreamento completo de criações, mudanças de status, reaberturas, prioridades e prazos na tabela `task_history`.
-4. **Isolamento de Segurança Robusto**: Garantia absoluta de que usuários comuns acessam apenas suas próprias tarefas, métricas de dashboard e histórico de tarefas (retornando `404` para recursos de terceiros).
-5. **Testes Automatizados Expandidos**: 44 testes ponta a ponta (`node:test`) cobrindo cenários de dashboard vazio, filtros de período, fluxo de reabertura e isolamento multiusuário.
-
----
-
-## 2. Diagrama da Nova Arquitetura
-
-O fluxo de requisições na nova arquitetura modular obedece estritamente ao princípio de separação de responsabilidades (Front-end -> Routes -> Controllers -> Services -> Middlewares -> Banco de Dados):
+## 1. Diagrama da Nova Arquitetura
 
 ```mermaid
-flowchart LR
-    A[public/ <br/>Front-end estático <br/>HTML/CSS/JS] --> B[src/routes/ <br/>Roteadores Express + <br/>Middlewares de Autenticação]
-    B --> C[src/controllers/ <br/>Camada HTTP: req/res, <br/>status codes, serialização]
-    C --> D[src/services/ <br/>Lógica de negócio, queries SQL <br/>parametrizadas, agregações]
-    D --> E[(PostgreSQL <br/>Supabase Pool)]
-    style A fill:#e8f5e9,stroke:#2e7d32,stroke-width:2px
-    style B fill:#e3f2fd,stroke:#1565c0,stroke-width:2px
-    style C fill:#fff3e0,stroke:#ef6c00,stroke-width:2px
-    style D fill:#fce4ec,stroke:#c2185b,stroke-width:2px
-    style E fill:#f3e5f5,stroke:#7b1fa2,stroke-width:2px
+flowchart TD
+    Client[Front-end: HTML / CSS / Vanilla JS + Chart.js] -->|Requisições HTTP + JWT| Server[Express App]
+    Server --> AuthMW[Middleware de Autenticação & Permissões]
+    AuthMW --> Routes[Camada de Rotas: auth, tarefas, admin, dashboard]
+    Routes --> Val[Camada de Validação]
+    Val --> Ctrl[Controllers: Requisição e Resposta HTTP]
+    Ctrl --> Svc[Services: Regras de Negócio e Agregações]
+    Svc --> Hist[Logger / Histórico de Movimentações]
+    Svc --> DB[(Banco de Dados SQLite / PostgreSQL)]
+    Hist --> DB
 ```
+
+---
+
+## 2. Comparativo da Estrutura Anterior vs. Nova Estrutura
+
+| Aspecto | Estrutura Anterior (Desafio 001/002) | Nova Estrutura (Desafio 003) |
+| :--- | :--- | :--- |
+| **Back-end** | Lógica concentrada em um único arquivo (`server.js`), misturando rotas, SQL, regras e validações. | Separado em camadas (`src/config`, `src/middlewares`, `src/routes`, `src/controllers`, `src/services`, `src/validations`, `src/utils`). |
+| **Front-end** | Lógica global misturada em um único script (`public/app.js`) sem separação clara de módulos. | Organizado por responsabilidades (Autenticação, Comunicação com API, Kanban, Dashboard, Admin e Utilitários). |
+| **Rastreabilidade** | Apenas o estado atual da tarefa era salvo; sem registro de alterações anteriores. | Tabela `task_history` registrando criação, mudanças de status, prioridade, prazo, conclusão e reabertura por usuário. |
+| **Análise de Dados** | Contadores simples no topo do Kanban sem filtros de período ou histórico. | Rota dedicada `GET /api/dashboard` com agregações no back-end, 11 indicadores, 6 gráficos e 7 filtros de período. |
+
+---
+
+## 3. Critérios de Cálculo do Dashboard
+
+Todos os cálculos são processados no back-end filtrando estritamente pelo `user_id` do usuário autenticado e pelo intervalo de datas selecionado (`hoje`, `ontem`, `7dias`, `30dias`, `mes_atual`, `mes_anterior` ou `dataInicio`/`dataFim`):
+
+* **Total de tarefas:** Contagem total de tarefas do usuário criadas/ativas no período filtrado.
+* **Pendentes / Em desenvolvimento / Em revisão / Concluídas:** Contagem agrupada pelo campo `status` atual (`a_fazer`, `em_desenvolvimento`, `em_revisao`, `concluido`).
+* **Tarefas atrasadas:** Tarefas com `prazo < data_atual` e `status != 'concluido'`.
+* **Tarefas urgentes:** Tarefas com `prioridade == 'urgente'`.
+* **Taxa de conclusão (%):** `(Tarefas Concluídas / Total de Tarefas) * 100` (retorna `0%` quando total é `0`).
+* **Taxa de atraso (%):** `(Tarefas Atrasadas / Total de Tarefas) * 100`.
+* **Média de tarefas concluídas por dia:** `Total de Concluídas no Período / Quantidade de Dias do Período`.
+* **Tempo médio de conclusão:** Diferença média entre a data de criação e a última data de mudança para `status = 'concluido'` registrada na tabela `task_history`. Quando não há tarefas concluídas com histórico suficiente, o sistema retorna `null` e exibe aviso informativo na interface.
+* **Gráficos (6 visões):**
+  1. *Evolução criadas vs. concluídas:* Agrupamento diário por data de criação e data de conclusão no `task_history`.
+  2. *Distribuição por status / prioridade / categoria:* Agrupamento por contagem em cada categoria.
+  3. *Evolução da produtividade:* Volume acumulado/diário de conclusões ao longo do filtro.
+  4. *Dentro vs. fora do prazo:* Comparação entre a data de conclusão no `task_history` e o campo `prazo` da tarefa.
+
+---
+
+## 4. Relatório de Testes Realizados
+
+* **Suíte automatizada (Back-end):** Todos os testes unitários e de integração executados com 100% de aprovação (autenticação, CRUD de tarefas, histórico de movimentações e endpoints do dashboard).
+* **Filtros de período:** Validados todos os presets (*Hoje*, *Ontem*, *7 dias*, *30 dias*, *Este mês*, *Mês anterior*) e intervalos personalizados.
+* **Cenário sem tarefas (Estado Vazio):** Testado com usuário recém-criado (`0 tarefas`), garantindo ausência de erros `NaN` ou falhas de renderização e exibição adequada da mensagem de estado vazio.
+* **Conclusão e Reabertura:** Testada a movimentação de uma tarefa para *Concluído* e posterior retorno para *Em Desenvolvimento*, confirmando o registro duplo no `task_history` e o recálculo imediato das taxas no dashboard.
+* **Isolamento entre usuários:** Validado que requisições autenticadas com o token do Usuário A não retornam tarefas, históricos nem métricas pertencentes ao Usuário B.
+* **Regressão:** Fluxos de Login, criação/edição/movimentação no Kanban e Painel Administrativo testados e operando sem erros no console.
+
+---
+
+## 5. Dificuldades Encontradas e Soluções
+
+1. **Erro de validação ao mover cards no Kanban (`Título é obrigatório`):** Ao arrastar cards entre colunas, a requisição enviava apenas o novo status enquanto a validação exigia o payload completo. **Solução:** Ajuste no fluxo de atualização para preservar os dados existentes da tarefa durante a mudança de status.
+2. **Conflito de refs no Git (`non-fast-forward`):** Existência de commits anteriores na branch remota durante a reorganização. **Solução:** Sincronização controlada da branch `feature/dashboard-arquitetura` mantendo o histórico limpo por etapas.
+3. **Cálculo de tempo médio e reabertura de tarefas:** Tarefas reabertas poderiam gerar tempos inconsistentes se consideradas apenas pela primeira conclusão. **Solução:** Utilização da tabela `task_history` ordenando pelos eventos reais de transição de status.
+
+---
+
+## 6. Decisões Técnicas Tomadas
+
+* **Agregação no Back-end:** Todos os indicadores e séries dos gráficos são calculados no servidor (`dashboard.service.js`), evitando múltiplas requisições do front-end e reduzindo tráfego de rede.
+* **Histórico Auditável (`task_history`):** Criação de tabela dedicada para registrar cada alteração com autor e timestamp, garantindo fidelidade histórica sem dados fictícios.
+* **Isolamento por Usuário e Middlewares:** Centralização da verificação de JWT e filtro obrigatório por `user_id` em todas as consultas de tarefas, histórico e dashboard.
