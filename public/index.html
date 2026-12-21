@@ -66,6 +66,10 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v3m0 12v3M3 12h3m12 0h3"/><circle cx="12" cy="12" r="6"/><path d="m9.5 12 1.7 1.7L15 10"/></svg>
           <span>Automações</span>
         </button>
+        <button type="button" class="nav-item" data-nav="monitoring">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="m7 14 4-4 4 3 6-7"/></svg>
+          <span>Monitoramento</span>
+        </button>
       </nav>
 
       <nav class="sidebar-nav admin-nav-main" id="navAdmin" aria-label="Painel Admin" style="display:none;" role="tablist">
@@ -397,6 +401,67 @@
         </div>
       </section>
 
+      <section class="view monitoring-view" id="monitoringView" style="display:none;" aria-labelledby="monitoringTitle">
+        <div class="monitoring-heading">
+          <div>
+            <h2 id="monitoringTitle">Central de Filas</h2>
+            <p>Acompanhe operações em lote, importações e automações.</p>
+          </div>
+          <span class="monitoring-global-note" id="monitoringGlobalNote" hidden>Indicadores globais · Administrador</span>
+        </div>
+        <div class="monitoring-feedback" id="monitoringFeedback" role="status" aria-live="polite" hidden></div>
+        <div class="monitoring-summary" id="monitoringSummary" aria-label="Indicadores das operações"></div>
+        <div class="monitoring-average-summary" id="monitoringAverages"></div>
+        <section class="monitoring-filters" aria-label="Filtros de operações">
+          <label>
+            <span>Data inicial</span>
+            <input id="monitoringStartDate" type="date">
+          </label>
+          <label>
+            <span>Data final</span>
+            <input id="monitoringEndDate" type="date">
+          </label>
+          <label>
+            <span>Tipo de operação</span>
+            <select id="monitoringType">
+              <option value="">Todos os tipos</option>
+              <option value="bulk_create">Criação em massa</option>
+              <option value="bulk_update">Atualização em massa</option>
+              <option value="bulk_delete">Exclusão em massa</option>
+              <option value="csv_import">Importação CSV</option>
+              <option value="automation">Automação</option>
+            </select>
+          </label>
+          <label>
+            <span>Status</span>
+            <select id="monitoringStatus">
+              <option value="">Todos os status</option>
+              <option value="aguardando">Aguardando</option>
+              <option value="processando">Processando</option>
+              <option value="concluido">Concluída</option>
+              <option value="concluido_parcialmente">Concluída parcialmente</option>
+              <option value="falhou">Falhou</option>
+              <option value="cancelado">Cancelada</option>
+            </select>
+          </label>
+          <button type="button" class="btn btn-secondary btn-sm" id="monitoringClearFilters">Limpar filtros</button>
+        </section>
+        <div class="monitoring-table-heading">
+          <h3>Operações e histórico</h3>
+          <button type="button" class="btn btn-secondary btn-sm" id="monitoringRefresh">Atualizar agora</button>
+        </div>
+        <div class="monitoring-table-wrap">
+          <table class="monitoring-table">
+            <thead>
+              <tr><th>ID</th><th>Tipo</th><th>Usuário</th><th>Criada em</th><th>Duração</th><th>Total / Sucesso / Falhas</th><th>Progresso</th><th>Status</th><th>Ações</th></tr>
+            </thead>
+            <tbody id="monitoringJobs">
+              <tr><td colspan="9">Carregando operações...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
       <section class="view admin-view" id="adminView" style="display:none;">
         <div class="admin-content">
             <div class="admin-error" id="adminError" style="display:none;" role="alert"></div>
@@ -603,5 +668,6 @@
   <script src="pages/integrations.js"></script>
   <script src="pages/bulkTasks.js"></script>
   <script src="pages/automations.js"></script>
+  <script src="pages/monitoring.js"></script>
 </body>
 </html>
