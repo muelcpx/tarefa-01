@@ -92,6 +92,74 @@ async function initializeDatabase() {
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_task_history_task_id ON task_history (task_id)`);
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_task_history_created_at ON task_history (created_at DESC)`);
   await pool.query('DELETE FROM revoked_tokens WHERE expires_at <= NOW()');
+  await initializeAutomationDatabase(pool);
+}
+
+async function initializeAutomationDatabase(databasePool = getPool()) {
+  await databasePool.query(`
+    CREATE TABLE IF NOT EXISTS automations (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
+      name VARCHAR(120) NOT NULL,
+      description TEXT,
+      trigger_type TEXT NOT NULL CHECK (trigger_type IN ('task_overdue', 'task_completed', 'task_due_soon', 'task_stale', 'daily_summary')),
+      trigger_config JSONB NOT NULL DEFAULT '{}'::jsonb,
+      action_type TEXT NOT NULL CHECK (action_type IN ('set_priority_urgent', 'notify_discord', 'notify_alert')),
+      action_config JSONB NOT NULL DEFAULT '{}'::jsonb,
+      frequency_minutes INTEGER NOT NULL DEFAULT 15 CHECK (frequency_minutes BETWEEN 1 AND 10080),
+      is_active BOOLEAN NOT NULL DEFAULT true,
+      last_run_at TIMESTAMPTZ,
+      next_run_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+  await databasePool.query(`
+    CREATE TABLE IF NOT EXISTS automation_executions (
+      id SERIAL PRIMARY KEY,
+      automation_id INTEGER NOT NULL REFERENCES automations(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
+      task_id INTEGER REFERENCES tarefas(id) ON DELETE SET NULL,
+      dedup_key VARCHAR(255) NOT NULL UNIQUE,
+      status TEXT NOT NULL CHECK (status IN ('success', 'skipped', 'error')),
+      details TEXT,
+      executed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+  await databasePool.query('CREATE INDEX IF NOT EXISTS idx_automations_due ON automations (next_run_at) WHERE is_active = true');
+  await databasePool.query('CREATE INDEX IF NOT EXISTS idx_automations_user ON automations (user_id, created_at DESC)');
+  await databasePool.query('CREATE INDEX IF NOT EXISTS idx_automation_executions_history ON automation_executions (automation_id, user_id, executed_at DESC)');
+  await databasePool.query(`
+    CREATE OR REPLACE FUNCTION notify_automation_task_completed() RETURNS trigger AS $$
+    BEGIN
+      IF NEW.status = 'concluido' AND
+         (TG_OP = 'INSERT' OR OLD.status IS DISTINCT FROM NEW.status) THEN
+        PERFORM pg_notify(
+          'automation_task_events',
+          json_build_object(
+            'eventType', 'task_completed',
+            'userId', NEW.usuario_id,
+            'taskId', NEW.id
+          )::text
+        );
+      END IF;
+      RETURN NEW;
+    END;
+    $$ LANGUAGE plpgsql
+  `);
+  await databasePool.query(`
+    DO $$
+    BEGIN
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_trigger WHERE tgname = 'trg_automation_task_completed'
+      ) THEN
+        EXECUTE 'CREATE TRIGGER trg_automation_task_completed
+          AFTER INSERT OR UPDATE OF status ON tarefas
+          FOR EACH ROW EXECUTE FUNCTION notify_automation_task_completed()';
+      END IF;
+    END;
+    $$
+  `);
 }
 
 function temporaryAdminPassword() {
@@ -143,4 +211,4 @@ async function closeDatabase() {
   await pool.end();
 }
 
-module.exports = { closeDatabase, initializeDatabase, pool, revokeToken, seedAdmin };
+module.exports = { closeDatabase, initializeAutomationDatabase, initializeDatabase, pool, revokeToken, seedAdmin };

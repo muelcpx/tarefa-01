@@ -6,6 +6,7 @@ const { rateLimit } = require('express-rate-limit');
 const fs = require('fs');
 const path = require('path');
 const { initializeDatabase, seedAdmin, getPool } = require('./config/database');
+const { initializeAutomationDatabase } = require('../database');
 const pool = getPool();
 
 const app = express();
@@ -78,6 +79,11 @@ const integrationRoutes = require('./routes/integrationRoutes');
 const queueRoutes = require('./routes/queueRoutes');
 const bulkTaskRoutes = require('./routes/bulkTaskRoutes');
 const { recoverInterruptedJobs } = require('./services/queueService');
+const automationRoutes = require('./routes/automationRoutes');
+const {
+  startAutomationEventListener,
+  startAutomationScheduler
+} = require('./services/automationService');
 const { autenticar } = require('./middlewares/auth');
 const { validatePresenca } = require('./validators');
 const { postPresenca } = require('./controllers/auth.controller');
@@ -89,6 +95,7 @@ app.use('/api/admin', adminRoutes);
 app.use('/api/integrations', integrationRoutes);
 app.use('/api/queues', queueRoutes);
 app.use('/api/tasks', bulkTaskRoutes);
+app.use('/api/automations', autenticar, automationRoutes);
 
 // POST /api/presenca - Rota direta (não sob /api/auth)
 app.post('/api/presenca', autenticar, (req, res, next) => {
@@ -112,8 +119,13 @@ app.use('/api', (req, res) => {
 // Inicialização do banco de dados
 async function inicializar() {
   await initializeDatabase();
+  await initializeAutomationDatabase(pool);
   await seedAdmin();
   await recoverInterruptedJobs();
+  if (process.env.NODE_ENV !== 'test') {
+    startAutomationScheduler();
+    await startAutomationEventListener();
+  }
   console.log('Banco de dados inicializado e admin seed verificado');
 }
 

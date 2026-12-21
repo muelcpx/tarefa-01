@@ -62,6 +62,10 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.07 0l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.07 0l-3 3A5 5 0 0 0 11 21.07l1.71-1.71"/></svg>
           <span>Integrações</span>
         </button>
+        <button type="button" class="nav-item" data-nav="automations">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v3m0 12v3M3 12h3m12 0h3"/><circle cx="12" cy="12" r="6"/><path d="m9.5 12 1.7 1.7L15 10"/></svg>
+          <span>Automações</span>
+        </button>
       </nav>
 
       <nav class="sidebar-nav admin-nav-main" id="navAdmin" aria-label="Painel Admin" style="display:none;" role="tablist">
@@ -332,6 +336,67 @@
         </div>
       </section>
 
+      <section class="view automations-view" id="automationsView" style="display:none;" aria-labelledby="automationsTitle">
+        <div class="automation-heading">
+          <div>
+            <h2 id="automationsTitle">Central de Automações</h2>
+            <p>Crie regras para acompanhar e agir sobre suas tarefas automaticamente.</p>
+          </div>
+        </div>
+        <div class="automation-feedback" id="automationFeedback" role="status" aria-live="polite" hidden></div>
+        <section class="automation-form-card" aria-labelledby="automationFormTitle">
+          <div class="automation-section-heading">
+            <h3 id="automationFormTitle">Nova automação</h3>
+          </div>
+          <form id="automationForm" class="automation-form">
+            <div class="automation-form-grid">
+              <label class="automation-field">
+                <span>Nome</span>
+                <input id="automationName" name="name" type="text" maxlength="120" required placeholder="Ex.: Priorizar tarefas atrasadas">
+              </label>
+              <label class="automation-field">
+                <span>Frequência (minutos)</span>
+                <input id="automationFrequency" name="frequency_minutes" type="number" min="1" max="10080" value="15" required>
+              </label>
+              <label class="automation-field automation-field-wide">
+                <span>Descrição</span>
+                <textarea id="automationDescription" name="description" rows="2" maxlength="2000" placeholder="Opcional"></textarea>
+              </label>
+              <label class="automation-field">
+                <span>Condição</span>
+                <select id="automationTrigger" name="trigger_type" required>
+                  <option value="task_overdue">Tarefa atrasada</option>
+                  <option value="task_completed">Tarefa concluída</option>
+                  <option value="task_due_soon">Próxima do vencimento</option>
+                  <option value="task_stale">Tarefa parada</option>
+                  <option value="daily_summary">Resumo diário</option>
+                </select>
+              </label>
+              <div class="automation-field" id="automationTriggerConfig"></div>
+              <label class="automation-field">
+                <span>Ação</span>
+                <select id="automationAction" name="action_type" required>
+                  <option value="set_priority_urgent">Definir prioridade urgente</option>
+                  <option value="notify_discord">Notificar no Discord</option>
+                  <option value="notify_alert">Registrar alerta no histórico</option>
+                </select>
+              </label>
+            </div>
+            <div class="automation-form-actions">
+              <button type="button" class="btn btn-secondary" id="automationCancelEdit" hidden>Cancelar edição</button>
+              <button type="submit" class="btn btn-primary" id="automationSaveButton">Criar automação</button>
+            </div>
+          </form>
+        </section>
+        <div class="automation-list-heading">
+          <h3>Suas regras</h3>
+          <button type="button" class="btn btn-secondary btn-sm" id="automationRefreshButton">Atualizar lista</button>
+        </div>
+        <div class="automation-list" id="automationList" aria-live="polite">
+          <div class="empty-state">Carregando automações...</div>
+        </div>
+      </section>
+
       <section class="view admin-view" id="adminView" style="display:none;">
         <div class="admin-content">
             <div class="admin-error" id="adminError" style="display:none;" role="alert"></div>
@@ -537,5 +602,6 @@
   <script src="app.js"></script>
   <script src="pages/integrations.js"></script>
   <script src="pages/bulkTasks.js"></script>
+  <script src="pages/automations.js"></script>
 </body>
 </html>
