@@ -1,14 +1,18 @@
 'use strict';
 
-const { randomBytes } = require('crypto');
 const bcrypt = require('bcryptjs');
 const { Pool } = require('pg');
+const { assertTestDatabaseSafety } = require('./src/config');
 
 function getDatabaseConfig() {
-  const env = process.env.NODE_ENV === 'test' ? { ...process.env, DATABASE_URL: process.env.DATABASE_URL_TEST } : process.env;
-  const connectionString = env.NODE_ENV === 'test' ? env.DATABASE_URL_TEST : env.DATABASE_URL;
+  assertTestDatabaseSafety();
+  const connectionString = process.env.NODE_ENV === 'test'
+    ? process.env.TEST_DATABASE_URL || process.env.DATABASE_URL_TEST
+    : process.env.DATABASE_URL;
   if (!connectionString) {
-    throw new Error('DATABASE_URL' + (env.NODE_ENV === 'test' ? '_TEST' : '') + ' deve ser configurada.');
+    throw new Error(process.env.NODE_ENV === 'test'
+      ? 'TEST_DATABASE_URL deve ser configurada.'
+      : 'DATABASE_URL deve ser configurada.');
   }
 
   const isLocal = connectionString.includes('localhost') || connectionString.includes('127.0.0.1');
@@ -162,18 +166,20 @@ async function initializeAutomationDatabase(databasePool = getPool()) {
   `);
 }
 
-function temporaryAdminPassword() {
-  return `${randomBytes(32).toString('base64url')}aA1`;
-}
-
 async function seedAdmin() {
   const existing = await pool.query("SELECT id FROM usuarios WHERE papel = 'admin' LIMIT 1");
   if (existing.rowCount > 0) return;
 
-  const generated = !process.env.ADMIN_INITIAL_PASSWORD;
-  const password = generated ? temporaryAdminPassword() : process.env.ADMIN_INITIAL_PASSWORD;
-  if (password.length < 8 || password.length > 128 || password.includes('\u0000')) {
-    throw new Error('ADMIN_INITIAL_PASSWORD deve ter entre 8 e 128 caracteres e não conter NUL.');
+  const password = process.env.ADMIN_INITIAL_PASSWORD;
+  if (
+    typeof password !== 'string' ||
+    password.length < 12 ||
+    password.length > 128 ||
+    password.includes('\u0000') ||
+    !/[A-Za-z]/.test(password) ||
+    !/[0-9]/.test(password)
+  ) {
+    throw new Error('ADMIN_INITIAL_PASSWORD deve ter entre 12 e 128 caracteres e conter letras e números.');
   }
 
   const email = (process.env.ADMIN_INITIAL_EMAIL || 'admin@sistema.com').trim().toLowerCase();
@@ -191,10 +197,6 @@ async function seedAdmin() {
   );
   if (result.rowCount === 0) {
     throw new Error('Já existe um usuário com o e-mail do administrador inicial. Crie um admin ou ajuste ADMIN_INITIAL_EMAIL.');
-  }
-  if (generated) {
-    console.log(`Senha temporária do administrador (${email}): ${password}`);
-    console.log('Ela será exibida apenas nesta inicialização. Armazene-a em um gerenciador de senhas e troque-a no primeiro acesso.');
   }
 }
 

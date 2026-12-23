@@ -2,6 +2,7 @@
 
 const { isIP } = require('net');
 const { getPool } = require('../config/database');
+const { decrypt, encrypt, isEncrypted } = require('../utils/crypto');
 const pool = getPool();
 
 const TIPOS_VALIDOS = ['discord', 'externa'];
@@ -24,6 +25,35 @@ function mascararIntegracao(integracao) {
     webhook_url: mascararValor(integracao.webhook_url),
     api_key: mascararValor(integracao.api_key)
   };
+}
+
+function segredoAtualizado(valor, atual) {
+  return valor === mascararValor(atual) ? atual : valor;
+}
+
+async function descriptografarIntegracao(integracao) {
+  if (!integracao) return null;
+  const resultado = { ...integracao };
+  const secrets = ['webhook_url', 'api_key'];
+  const migrated = {};
+
+  for (const field of secrets) {
+    const stored = resultado[field];
+    if (typeof stored !== 'string' || stored.length === 0) continue;
+    if (!isEncrypted(stored)) migrated[field] = encrypt(stored);
+    resultado[field] = decrypt(stored);
+  }
+
+  for (const field of secrets) {
+    if (migrated[field]) {
+      await pool.query(
+        `UPDATE integrations SET ${field} = $1, updated_at = NOW()
+         WHERE id = $2 AND ${field} = $3`,
+        [migrated[field], integracao.id, integracao[field]]
+      );
+    }
+  }
+  return resultado;
 }
 
 function validarUrl(valor, tipo) {
@@ -67,7 +97,9 @@ function validarDados(dados, existente) {
   const tipo = entrada.tipo !== undefined ? entrada.tipo : existente && existente.tipo;
   const nome = entrada.nome !== undefined ? entrada.nome : existente && existente.nome;
   const webhookUrl = entrada.webhook_url !== undefined
-    ? entrada.webhook_url
+    ? existente && entrada.webhook_url === mascararValor(existente.webhook_url)
+      ? existente.webhook_url
+      : entrada.webhook_url
     : existente && existente.webhook_url;
   const apiUrl = entrada.api_url !== undefined ? entrada.api_url : existente && existente.api_url;
 
@@ -236,7 +268,8 @@ async function listarIntegracoes(usuarioId) {
      ORDER BY created_at DESC`,
     [usuarioId]
   );
-  return result.rows.map(mascararIntegracao);
+  const integrations = await Promise.all(result.rows.map(descriptografarIntegracao));
+  return integrations.map(mascararIntegracao);
 }
 
 async function buscarIntegracao(id, usuarioId) {
@@ -247,7 +280,16 @@ async function buscarIntegracao(id, usuarioId) {
     [id, usuarioId]
   );
   if (!result.rows[0]) return { erro: 'Integração não encontrada', status: 404 };
-  return { integracao: result.rows[0], status: 200 };
+  const integracao = await descriptografarIntegracao(result.rows[0]);
+  return { integracao: mascararIntegracao(integracao), status: 200 };
+}
+
+async function buscarIntegracaoInterna(id, usuarioId) {
+  const result = await pool.query(
+    'SELECT * FROM integrations WHERE id = $1 AND user_id = $2',
+    [id, usuarioId]
+  );
+  return descriptografarIntegracao(result.rows[0]);
 }
 
 async function criarIntegracao(usuarioId, dados) {
@@ -264,14 +306,17 @@ async function criarIntegracao(usuarioId, dados) {
       usuarioId,
       entrada.tipo,
       entrada.nome.trim(),
-      entrada.webhook_url || null,
+      entrada.webhook_url ? encrypt(entrada.webhook_url) : null,
       entrada.api_url || null,
-      entrada.api_key || null,
+      entrada.api_key ? encrypt(entrada.api_key) : null,
       entrada.is_active !== undefined ? entrada.is_active : true
     ]
   );
 
-  return { integracao: mascararIntegracao(result.rows[0]), status: 201 };
+  return {
+    integracao: mascararIntegracao(await descriptografarIntegracao(result.rows[0])),
+    status: 201
+  };
 }
 
 async function atualizarIntegracao(id, usuarioId, dados) {
@@ -280,8 +325,8 @@ async function atualizarIntegracao(id, usuarioId, dados) {
     'SELECT * FROM integrations WHERE id = $1 AND user_id = $2',
     [id, usuarioId]
   );
-  const existente = existenteResult.rows[0];
-  if (!existente) return { erro: 'Integração não encontrada', status: 404 };
+  if (!existenteResult.rows[0]) return { erro: 'Integração não encontrada', status: 404 };
+  const existente = await descriptografarIntegracao(existenteResult.rows[0]);
 
   const entrada = dados || {};
   const erroValidacao = validarDados(entrada, existente);
@@ -290,9 +335,13 @@ async function atualizarIntegracao(id, usuarioId, dados) {
   const atualizado = {
     tipo: entrada.tipo !== undefined ? entrada.tipo : existente.tipo,
     nome: entrada.nome !== undefined ? entrada.nome.trim() : existente.nome,
-    webhook_url: entrada.webhook_url !== undefined ? entrada.webhook_url || null : existente.webhook_url,
+    webhook_url: entrada.webhook_url !== undefined
+      ? segredoAtualizado(entrada.webhook_url, existente.webhook_url) || null
+      : existente.webhook_url,
     api_url: entrada.api_url !== undefined ? entrada.api_url || null : existente.api_url,
-    api_key: entrada.api_key !== undefined ? entrada.api_key || null : existente.api_key,
+    api_key: entrada.api_key !== undefined
+      ? segredoAtualizado(entrada.api_key, existente.api_key) || null
+      : existente.api_key,
     is_active: entrada.is_active !== undefined ? entrada.is_active : existente.is_active
   };
 
@@ -305,16 +354,19 @@ async function atualizarIntegracao(id, usuarioId, dados) {
     [
       atualizado.tipo,
       atualizado.nome,
-      atualizado.webhook_url,
+      atualizado.webhook_url ? encrypt(atualizado.webhook_url) : null,
       atualizado.api_url,
-      atualizado.api_key,
+      atualizado.api_key ? encrypt(atualizado.api_key) : null,
       atualizado.is_active,
       id,
       usuarioId
     ]
   );
 
-  return { integracao: mascararIntegracao(result.rows[0]), status: 200 };
+  return {
+    integracao: mascararIntegracao(await descriptografarIntegracao(result.rows[0])),
+    status: 200
+  };
 }
 
 async function alternarStatus(id, usuarioId) {
@@ -357,7 +409,8 @@ async function testConnection(integrationId, usuarioId) {
   const resultadoBusca = await buscarIntegracao(integrationId, usuarioId);
   if (resultadoBusca.erro) return resultadoBusca;
 
-  const integracao = resultadoBusca.integracao;
+  const integracao = await buscarIntegracaoInterna(integrationId, usuarioId);
+  if (!integracao) return { erro: 'Integração não encontrada', status: 404 };
   const mensagem = 'Teste de conexão - Central de Integrações';
   const tentativa = await executarRequisicao(integracao, mensagem);
   const resultado = await registrarResultado(integracao, usuarioId, {
@@ -381,10 +434,11 @@ async function sendDiscordNotification(userId, message) {
      LIMIT 1`,
     [userId]
   );
-  const integracao = result.rows[0];
-  if (!integracao) {
+  const storedIntegration = result.rows[0];
+  if (!storedIntegration) {
     return { ok: false, erro: 'Nenhuma integração Discord ativa encontrada.', status: 404 };
   }
+  const integracao = await descriptografarIntegracao(storedIntegration);
   if (!integracao.webhook_url) {
     return { ok: false, erro: 'Integração Discord sem webhook_url configurado.', status: 400 };
   }

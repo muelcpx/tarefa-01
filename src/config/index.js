@@ -4,13 +4,51 @@ const fs = require('fs');
 const path = require('path');
 
 function databaseUrl(env) {
-  return env.NODE_ENV === 'test' ? env.DATABASE_URL_TEST : env.DATABASE_URL;
+  return env.NODE_ENV === 'test'
+    ? env.TEST_DATABASE_URL || env.DATABASE_URL_TEST
+    : env.DATABASE_URL;
 }
 
 function databaseName(connectionString) {
   if (!connectionString) return '';
   const url = new URL(connectionString);
   return decodeURIComponent(url.pathname.replace(/^\//, ''));
+}
+
+function databaseIdentity(connectionString) {
+  const url = new URL(connectionString);
+  if (!['postgres:', 'postgresql:'].includes(url.protocol)) {
+    throw new Error('A conexão do banco deve usar o protocolo PostgreSQL.');
+  }
+  const name = databaseName(connectionString);
+  if (!url.hostname || !name) {
+    throw new Error('A URL do PostgreSQL deve informar o host e o nome do banco.');
+  }
+  return `${url.hostname.toLowerCase()}:${url.port || '5432'}/${name}`;
+}
+
+function assertTestDatabaseSafety(env = process.env) {
+  if (env.NODE_ENV !== 'test') return;
+
+  const testUrl = env.TEST_DATABASE_URL || env.DATABASE_URL_TEST;
+  if (!testUrl) {
+    throw new Error('TEST_DATABASE_URL deve ser configurada antes de executar testes.');
+  }
+  if (!env.DATABASE_URL) {
+    throw new Error('DATABASE_URL deve ser configurada para validar o isolamento do banco de testes.');
+  }
+
+  let testIdentity;
+  let productionIdentity;
+  try {
+    testIdentity = databaseIdentity(testUrl);
+    productionIdentity = databaseIdentity(env.DATABASE_URL);
+  } catch (error) {
+    throw new Error(`Configuração insegura do banco de testes: ${error.message}`);
+  }
+  if (testIdentity === productionIdentity) {
+    throw new Error('Banco de testes e banco de produção apontam para o mesmo banco. Execução bloqueada.');
+  }
 }
 
 function sslConfig(env = process.env) {
@@ -37,9 +75,10 @@ function sslConfig(env = process.env) {
 }
 
 function databaseConfig(env = process.env) {
+  assertTestDatabaseSafety(env);
   const connectionString = databaseUrl(env);
   if (!connectionString) {
-    const variable = env.NODE_ENV === 'test' ? 'DATABASE_URL_TEST' : 'DATABASE_URL';
+    const variable = env.NODE_ENV === 'test' ? 'TEST_DATABASE_URL' : 'DATABASE_URL';
     throw new Error(`${variable} deve ser configurada.`);
   }
 
@@ -60,4 +99,10 @@ function databaseConfig(env = process.env) {
   };
 }
 
-module.exports = { databaseConfig, databaseName, databaseUrl, sslConfig };
+module.exports = {
+  assertTestDatabaseSafety,
+  databaseConfig,
+  databaseName,
+  databaseUrl,
+  sslConfig
+};
