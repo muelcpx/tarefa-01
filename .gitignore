@@ -27,3 +27,13 @@ Thumbs.db
 dist/
 build/
 coverage/
+
+# Local temporary files, logs, and database dumps
+*.tmp
+*.bak
+*.old
+*.log
+logs/
+*.dump
+*.backup
+*.sql.gz
