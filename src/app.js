@@ -7,6 +7,8 @@ const fs = require('fs');
 const path = require('path');
 const { initializeDatabase, seedAdmin, getPool } = require('./config/database');
 const { initializeAutomationDatabase } = require('../database');
+const { errorHandler } = require('./middlewares/errorHandler');
+const { sanitizeForLogs, sanitizeRequestForLogs } = require('./utils/logSanitizer');
 const pool = getPool();
 
 const app = express();
@@ -19,7 +21,7 @@ app.use((req, res, next) => {
   res.setHeader('Referrer-Policy', 'no-referrer');
   next();
 });
-app.use(express.json());
+app.use(express.json({ limit: '1mb' }));
 app.use(express.static(path.join(__dirname, '..', 'public')));
 
 // Configuração de logs de erro
@@ -32,7 +34,10 @@ const errorLogStream = fs.createWriteStream(path.join(logsDir, 'erros.log'), { f
 
 function logError(message, error) {
   const timestamp = new Date().toISOString();
-  const logEntry = `[${timestamp}] ${message}\n${error.stack || error}\n\n`;
+  const safeMessage = sanitizeForLogs(message);
+  const safeError = sanitizeForLogs(error);
+  const errorText = typeof safeError === 'string' ? safeError : JSON.stringify(safeError);
+  const logEntry = `[${timestamp}] ${safeMessage}\n${errorText}\n\n`;
   errorLogStream.write(logEntry);
   console.error(logEntry);
 }
@@ -53,8 +58,14 @@ app.use((req, res, next) => {
   res.json = (body) => {
     if (res.statusCode >= 500) {
       const { registrarLogErro } = require('./utils/logger');
-      const usuario = req.usuario || null;
-      registrarLogErro(req, (body && body.erro) || 'Erro interno do servidor', { detalhes: { rota: `${req.method} ${req.originalUrl || req.url}`, status: res.statusCode } });
+      const safeRequest = sanitizeRequestForLogs(req);
+      const safeMessage = sanitizeForLogs((body && body.erro) || 'Erro interno do servidor');
+      registrarLogErro(safeRequest, safeMessage, {
+        detalhes: sanitizeForLogs({
+          rota: `${req.method} ${req.originalUrl || req.url}`,
+          status: res.statusCode
+        })
+      });
     }
     return jsonOriginal(body);
   };
@@ -115,6 +126,7 @@ app.get('/api/health', (req, res) => {
 app.use('/api', (req, res) => {
   res.status(404).json({ erro: 'Rota não encontrada' });
 });
+app.use(errorHandler);
 
 // Inicialização do banco de dados
 async function inicializar() {

@@ -28,10 +28,10 @@ function stringField(value, name, errors, { required = false, min = 0, max = 255
     errors.push(`${name} deve ser uma string.`);
     return undefined;
   }
+  if (value.length > max) errors.push(`${name} deve ter no máximo ${max} caracteres.`);
   const text = value.trim();
   if (required && !text) errors.push(`${name} é obrigatório.`);
   if (text && text.length < min) errors.push(`${name} deve ter pelo menos ${min} caracteres.`);
-  if (text.length > max) errors.push(`${name} deve ter no máximo ${max} caracteres.`);
   if (/\u0000/.test(text)) errors.push(`${name} contém caracteres inválidos.`);
   return text;
 }
@@ -73,7 +73,7 @@ function validDate(value, name, errors, nullable = true) {
 }
 
 function enumField(value, name, allowed, errors, fallback) {
-  if (value === undefined || value === null || value === '') return fallback;
+  if (value === undefined || value === '') return fallback;
   if (typeof value !== 'string' || !allowed.includes(value)) {
     errors.push(`${name} deve ser um dos valores: ${allowed.join(', ')}.`);
     return fallback;
@@ -131,12 +131,12 @@ function validateTarefa(body) {
   // Verifica se está apenas atualizando status (mudança de coluna)
   const apenasStatus = Object.keys(body).length === 1 && body.status !== undefined;
   
-  const titulo = stringField(body.titulo, 'Título', errors, { 
-    required: !apenasStatus,  // Título não é obrigatório se só está mudando status
-    min: 1, 
-    max: 150 
+  const titulo = stringField(body.titulo, 'Título', errors, {
+    required: !apenasStatus,
+    min: 1,
+    max: 200
   });
-  const descricao = stringField(body.descricao, 'Descrição', errors, { max: 2000, nullable: true });
+  const descricao = stringField(body.descricao, 'Descrição', errors, { max: 5000, nullable: true });
   const categoria = stringField(body.categoria, 'Categoria', errors, { max: 100, nullable: true });
   const prazo = validDate(body.prazo, 'Prazo', errors);
   const prioridade = enumField(body.prioridade, 'Prioridade', PRIORIDADES, errors, 'media');
@@ -151,6 +151,69 @@ function validateTarefa(body) {
       categoria: categoria || null,
       status
     }
+  };
+}
+
+function validateIntegration(body, partial = false) {
+  const allowed = ['tipo', 'nome', 'webhook_url', 'api_url', 'api_key', 'is_active'];
+  const errors = validateBody(body, allowed);
+  if (!isObject(body)) return { errors };
+
+  let tipo;
+  if (body.tipo === undefined) {
+    if (!partial) errors.push('Tipo é obrigatório.');
+  } else if (typeof body.tipo !== 'string' || !['discord', 'externa'].includes(body.tipo)) {
+    errors.push('Tipo deve ser discord ou externa.');
+  } else {
+    tipo = body.tipo;
+  }
+
+  const nome = stringField(body.nome, 'Nome', errors, {
+    required: !partial || body.nome !== undefined,
+    min: 1,
+    max: 120
+  });
+  const webhookUrl = stringField(body.webhook_url, 'webhook_url', errors, {
+    max: 2048,
+    nullable: true
+  });
+  const apiUrl = stringField(body.api_url, 'api_url', errors, {
+    max: 2048,
+    nullable: true
+  });
+  const apiKey = stringField(body.api_key, 'api_key', errors, {
+    max: 4096,
+    nullable: true
+  });
+
+  for (const [name, value] of [['webhook_url', webhookUrl], ['api_url', apiUrl]]) {
+    if (typeof value !== 'string' || value.length === 0) continue;
+    if (partial && name === 'webhook_url' && value.startsWith('****')) continue;
+    let url;
+    try {
+      url = new URL(value);
+    } catch {
+      errors.push(`${name} deve ser uma URL válida.`);
+      continue;
+    }
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+      errors.push(`${name} deve usar HTTP ou HTTPS e não pode conter credenciais.`);
+    }
+  }
+
+  if (tipo === 'discord' && !partial && (!webhookUrl || !webhookUrl.trim())) {
+    errors.push('webhook_url é obrigatório para integrações Discord.');
+  }
+  if (tipo === 'externa' && !partial && (!apiUrl || !apiUrl.trim())) {
+    errors.push('api_url é obrigatório para integrações externas.');
+  }
+  if (body.is_active !== undefined && typeof body.is_active !== 'boolean') {
+    errors.push('is_active deve ser um valor booleano.');
+  }
+
+  return {
+    errors,
+    value: { tipo, nome, webhook_url: webhookUrl, api_url: apiUrl, api_key: apiKey, is_active: body.is_active }
   };
 }
 
@@ -224,6 +287,7 @@ module.exports = {
   validateCadastro,
   validateFiltrosAcoes,
   validateFiltrosTarefas,
+  validateIntegration,
   validateLogin,
   validatePerfil,
   validatePresenca,

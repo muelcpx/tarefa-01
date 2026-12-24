@@ -1,8 +1,9 @@
 'use strict';
 
-const { isIP } = require('net');
 const { getPool } = require('../config/database');
 const { decrypt, encrypt, isEncrypted } = require('../utils/crypto');
+const { sanitizeForLogs } = require('../utils/logSanitizer');
+const { validateExternalUrl } = require('../utils/urlSecurity');
 const pool = getPool();
 
 const TIPOS_VALIDOS = ['discord', 'externa'];
@@ -64,22 +65,15 @@ function validarUrl(valor, tipo) {
   } catch {
     return 'Informe uma URL válida.';
   }
+  const hostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
 
-  if (url.protocol !== 'https:' || url.username || url.password) {
-    return 'A URL deve usar HTTPS e não pode conter credenciais.';
-  }
-
-  const hostname = url.hostname.toLowerCase();
-  const hostSemColchetes = hostname.replace(/^\[|\]$/g, '');
   if (
-    isIP(hostSemColchetes) ||
-    !hostname.includes('.') ||
-    hostname === 'localhost' ||
-    hostname.endsWith('.localhost') ||
-    hostname.endsWith('.local') ||
-    hostname.endsWith('.internal')
+    !['http:', 'https:'].includes(url.protocol) ||
+    url.username ||
+    url.password ||
+    (tipo === 'discord' && url.protocol !== 'https:')
   ) {
-    return 'A URL deve apontar para um host público.';
+    return 'A URL deve usar HTTP ou HTTPS válido e não pode conter credenciais.';
   }
 
   if (tipo === 'discord') {
@@ -92,7 +86,18 @@ function validarUrl(valor, tipo) {
   return null;
 }
 
-function validarDados(dados, existente) {
+async function validarUrlSegura(valor, tipo) {
+  const erro = validarUrl(valor, tipo);
+  if (erro) return erro;
+  try {
+    await validateExternalUrl(valor);
+    return null;
+  } catch {
+    return 'A URL deve apontar para um endereço público e seguro.';
+  }
+}
+
+async function validarDados(dados, existente) {
   const entrada = dados || {};
   const tipo = entrada.tipo !== undefined ? entrada.tipo : existente && existente.tipo;
   const nome = entrada.nome !== undefined ? entrada.nome : existente && existente.nome;
@@ -119,13 +124,21 @@ function validarDados(dados, existente) {
   }
   if (tipo === 'discord') {
     if (!webhookUrl) return 'webhook_url é obrigatório para integrações Discord.';
-    const erroUrl = validarUrl(webhookUrl, tipo);
+    const erroUrl = await validarUrlSegura(webhookUrl, tipo);
     if (erroUrl) return erroUrl;
+    if (apiUrl) {
+      const erroApiUrl = await validarUrlSegura(apiUrl, 'externa');
+      if (erroApiUrl) return erroApiUrl;
+    }
   }
   if (tipo === 'externa') {
     if (!apiUrl) return 'api_url é obrigatório para integrações externas.';
-    const erroUrl = validarUrl(apiUrl, tipo);
+    const erroUrl = await validarUrlSegura(apiUrl, tipo);
     if (erroUrl) return erroUrl;
+    if (webhookUrl) {
+      const erroWebhook = await validarUrlSegura(webhookUrl, 'discord');
+      if (erroWebhook) return erroWebhook;
+    }
   }
 
   return null;
@@ -140,7 +153,7 @@ function sanitizarErro(error, integracao) {
   for (const segredo of [integracao.webhook_url, integracao.api_key]) {
     if (segredo) mensagem = mensagem.split(segredo).join('[credencial ocultada]');
   }
-  return limitarTexto(mensagem, 1000);
+  return limitarTexto(sanitizeForLogs(mensagem), 1000);
 }
 
 function sanitizarPayload(payload, integracao) {
@@ -148,7 +161,7 @@ function sanitizarPayload(payload, integracao) {
   for (const segredo of [integracao.webhook_url, integracao.api_key]) {
     if (segredo) texto = texto.split(segredo).join('[credencial ocultada]');
   }
-  return limitarTexto(texto);
+  return limitarTexto(sanitizeForLogs(texto));
 }
 
 async function registrarResultado(integracao, usuarioId, {
@@ -159,10 +172,11 @@ async function registrarResultado(integracao, usuarioId, {
   erro,
   isTest
 }) {
-  let payload = JSON.stringify({
+  let payload = JSON.stringify(sanitizeForLogs({
     request: requestPayload,
     response: responsePayload
-  });
+  }));
+  erro = erro ? sanitizeForLogs(erro) : null;
   payload = limitarTexto(payload);
 
   await pool.query(
@@ -211,7 +225,7 @@ async function executarRequisicao(integracao, mensagem) {
   const requestPayload = discord ? { content: mensagem } : null;
   const headers = {};
   const url = discord ? integracao.webhook_url : integracao.api_url;
-  const erroUrl = validarUrl(url, integracao.tipo);
+  const erroUrl = await validarUrlSegura(url, integracao.tipo);
 
   if (erroUrl) {
     return {
@@ -232,13 +246,25 @@ async function executarRequisicao(integracao, mensagem) {
   const options = {
     method: discord ? 'POST' : 'GET',
     headers,
-    redirect: 'error',
+    redirect: 'manual',
     signal: AbortSignal.timeout(10000)
   };
   if (discord) options.body = JSON.stringify(requestPayload);
 
   try {
     const response = await fetch(url, options);
+    if (response.status >= 300 && response.status < 400) {
+      if (response.body && typeof response.body.cancel === 'function') {
+        await response.body.cancel();
+      }
+      return {
+        resultado: 'falha',
+        statusHttp: response.status,
+        requestPayload,
+        responsePayload: null,
+        erro: `Redirecionamento bloqueado (HTTP ${response.status}).`
+      };
+    }
     const textoResposta = sanitizarPayload(await response.text(), integracao);
     const erro = response.ok
       ? null
@@ -294,7 +320,7 @@ async function buscarIntegracaoInterna(id, usuarioId) {
 
 async function criarIntegracao(usuarioId, dados) {
   const entrada = dados || {};
-  const erroValidacao = validarDados(entrada);
+  const erroValidacao = await validarDados(entrada);
   if (erroValidacao) return { erro: erroValidacao, status: 400 };
 
   const result = await pool.query(
@@ -329,7 +355,7 @@ async function atualizarIntegracao(id, usuarioId, dados) {
   const existente = await descriptografarIntegracao(existenteResult.rows[0]);
 
   const entrada = dados || {};
-  const erroValidacao = validarDados(entrada, existente);
+  const erroValidacao = await validarDados(entrada, existente);
   if (erroValidacao) return { erro: erroValidacao, status: 400 };
 
   const atualizado = {
