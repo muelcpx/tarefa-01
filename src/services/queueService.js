@@ -721,7 +721,7 @@ async function recoverInterruptedJobs() {
   result.rows.forEach((job) => {
     if (handlers.has(job.type)) scheduleJob(job.id);
   });
-  if (!recoveryTimer) {
+  if (!recoveryTimer && process.env.NODE_ENV !== 'test') {
     recoveryTimer = setInterval(() => {
       recoverInterruptedJobs().catch((error) => {
         registrarFalha(error, 'Erro ao recuperar jobs interrompidos:');

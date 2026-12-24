@@ -84,8 +84,10 @@ async function criarTarefa(usuarioId, dados) {
   `, [titulo, descricao || null, prazo || null, prioridade || 'media', categoria || null, status || 'a_fazer', usuarioId]);
   
   const criada = result.rows[0];
-  await registrarLogAcao({ id: usuarioId, nome: '', email: '' }, `Criou a tarefa: ${criada.titulo}`, resumoTarefa(criada));
-  await registrarHistoricoTarefa({ taskId: criada.id, userId: usuarioId, action: 'criacao', field: null, oldValue: null, newValue: JSON.stringify(resumoTarefa(criada)) });
+  await Promise.all([
+    registrarLogAcao({ id: usuarioId, nome: '', email: '' }, `Criou a tarefa: ${criada.titulo}`, resumoTarefa(criada)),
+    registrarHistoricoTarefa({ taskId: criada.id, userId: usuarioId, action: 'criacao', field: null, oldValue: null, newValue: JSON.stringify(resumoTarefa(criada)) })
+  ]);
   return { tarefa: criada, status: 201 };
 }
 
