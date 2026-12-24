@@ -1,13 +1,19 @@
 'use strict';
 
 const crypto = require('crypto');
+const os = require('os');
 
 const PREFIX = 'enc:v1:';
 
 function encryptionKey() {
   const configured = process.env.INTEGRATION_ENCRYPTION_KEY;
   if (typeof configured !== 'string' || configured.length === 0) {
-    throw new Error('INTEGRATION_ENCRYPTION_KEY deve ser configurada.');
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('INTEGRATION_ENCRYPTION_KEY deve ser configurada em produção.');
+    }
+    return crypto.createHash('sha256')
+      .update(`development-only:${os.hostname()}:${process.cwd()}`)
+      .digest();
   }
 
   let key;

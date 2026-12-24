@@ -51,7 +51,7 @@ function segredoAtualizado(valor, atual) {
   return valor === mascararValor(atual) ? atual : valor;
 }
 
-async function descriptografarIntegracao(integracao) {
+async function descriptografarIntegracao(integracao, { tolerateDecryptErrors = false } = {}) {
   if (!integracao) return null;
   const resultado = { ...integracao };
   const secrets = ['webhook_url', 'api_key'];
@@ -60,8 +60,20 @@ async function descriptografarIntegracao(integracao) {
   for (const field of secrets) {
     const stored = resultado[field];
     if (typeof stored !== 'string' || stored.length === 0) continue;
-    if (!isEncrypted(stored)) migrated[field] = encrypt(stored);
-    resultado[field] = decrypt(stored);
+    if (!isEncrypted(stored)) {
+      migrated[field] = encrypt(stored);
+      resultado[field] = stored;
+      continue;
+    }
+    try {
+      resultado[field] = decrypt(stored);
+    } catch (error) {
+      if (!tolerateDecryptErrors ||
+          (process.env.NODE_ENV === 'production' && !process.env.INTEGRATION_ENCRYPTION_KEY)) {
+        throw error;
+      }
+      resultado[field] = stored;
+    }
   }
 
   for (const field of secrets) {
@@ -313,7 +325,9 @@ async function listarIntegracoes(usuarioId) {
      ORDER BY created_at DESC`,
     [usuarioId]
   );
-  const integrations = await Promise.all(result.rows.map(descriptografarIntegracao));
+  const integrations = await Promise.all(
+    result.rows.map((row) => descriptografarIntegracao(row, { tolerateDecryptErrors: true }))
+  );
   return integrations.map(mascararIntegracao);
 }
 
@@ -325,7 +339,10 @@ async function buscarIntegracao(id, usuarioId) {
     [id, usuarioId]
   );
   if (!result.rows[0]) return { erro: 'Integração não encontrada', status: 404 };
-  const integracao = await descriptografarIntegracao(result.rows[0]);
+  const integracao = await descriptografarIntegracao(
+    result.rows[0],
+    { tolerateDecryptErrors: true }
+  );
   return { integracao: mascararIntegracao(integracao), status: 200 };
 }
 
