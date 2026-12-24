@@ -3,6 +3,25 @@
 const { getPool } = require('../config/database');
 const pool = getPool();
 const { logError } = require('../utils/logger');
+const { getPaginationOptions } = require('./paginationContext');
+
+function addPagination(filters, params) {
+  filters = getPaginationOptions(filters);
+  if (!filters || (filters.page === undefined && filters.limit === undefined)) return '';
+  const page = filters.page === undefined ? 1 : Number(filters.page);
+  const requestedLimit = filters.limit === undefined ? 50 : Number(filters.limit);
+  if (!Number.isSafeInteger(page) || page < 1 ||
+      !Number.isSafeInteger(requestedLimit) || requestedLimit < 1) {
+    throw new RangeError('page e limit devem ser inteiros positivos.');
+  }
+  const limit = Math.min(requestedLimit, 100);
+  const offset = (page - 1) * limit;
+  if (!Number.isSafeInteger(offset) || offset > 2147483647) {
+    throw new RangeError('page excede o limite suportado.');
+  }
+  params.push(limit, offset);
+  return ` LIMIT $${params.length - 1} OFFSET $${params.length}`;
+}
 
 async function listarUsuarios() {
   const result = await pool.query(
@@ -75,7 +94,7 @@ async function dashboardAdmin() {
   };
 }
 
-async function listarTodasTarefas(filtroUsuario = '') {
+async function listarTodasTarefas(filtroUsuario = '', pagination = {}) {
   let query = `
     SELECT t.*, u.nome as usuario_nome, u.email as usuario_email
     FROM tarefas t
@@ -89,6 +108,7 @@ async function listarTodasTarefas(filtroUsuario = '') {
   }
   
   query += ' ORDER BY t.data_criacao DESC';
+  query += addPagination(pagination, params);
   
   const result = await pool.query(query, params);
   return result.rows;
@@ -128,7 +148,9 @@ async function listarLogs(tipo, filtro = {}) {
     query += ` AND criado_em >= NOW() - INTERVAL '${dias} days'`;
   }
   
-  query += ' ORDER BY criado_em DESC LIMIT 1000';
+  query += ' ORDER BY criado_em DESC';
+  const pagination = addPagination(filtro, params);
+  query += pagination || ' LIMIT 1000';
   
   const result = await pool.query(query, params);
   return result.rows;
@@ -160,16 +182,18 @@ async function listarUltimasAcoes(filtro = {}) {
     query += ` AND criado_em >= NOW() - INTERVAL '${dias} days'`;
   }
 
-  query += ' ORDER BY id DESC LIMIT 500';
+  query += ' ORDER BY id DESC';
+  query += addPagination(filtro, params) || ' LIMIT 500';
 
   const result = await pool.query(query, params);
   return result.rows;
 }
 
-async function listarBugs() {
-  const result = await pool.query(
-    "SELECT id, usuario_id, usuario_nome, usuario_email, tipo, descricao, detalhes, criado_em FROM logs_sistema WHERE tipo = 'erro' ORDER BY id DESC LIMIT 500"
-  );
+async function listarBugs(filtro = {}) {
+  let query = "SELECT id, usuario_id, usuario_nome, usuario_email, tipo, descricao, detalhes, criado_em FROM logs_sistema WHERE tipo = 'erro' ORDER BY id DESC";
+  const params = [];
+  query += addPagination(filtro, params) || ' LIMIT 500';
+  const result = await pool.query(query, params);
   return result.rows;
 }
 

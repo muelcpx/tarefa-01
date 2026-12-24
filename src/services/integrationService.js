@@ -4,10 +4,29 @@ const { getPool } = require('../config/database');
 const { decrypt, encrypt, isEncrypted } = require('../utils/crypto');
 const { sanitizeForLogs } = require('../utils/logSanitizer');
 const { validateExternalUrl } = require('../utils/urlSecurity');
+const { getPaginationOptions } = require('./paginationContext');
 const pool = getPool();
 
 const TIPOS_VALIDOS = ['discord', 'externa'];
 const MAX_PAYLOAD_LENGTH = 8192;
+
+function addPagination(options, values) {
+  options = getPaginationOptions(options);
+  if (!options || (options.page === undefined && options.limit === undefined)) return '';
+  const page = options.page === undefined ? 1 : Number(options.page);
+  const requestedLimit = options.limit === undefined ? 50 : Number(options.limit);
+  if (!Number.isSafeInteger(page) || page < 1 ||
+      !Number.isSafeInteger(requestedLimit) || requestedLimit < 1) {
+    throw new RangeError('page e limit devem ser inteiros positivos.');
+  }
+  const limit = Math.min(requestedLimit, 100);
+  const offset = (page - 1) * limit;
+  if (!Number.isSafeInteger(offset) || offset > 2147483647) {
+    throw new RangeError('page excede o limite suportado.');
+  }
+  values.push(limit, offset);
+  return ` LIMIT $${values.length - 1} OFFSET $${values.length}`;
+}
 
 function idValido(id) {
   return Number.isInteger(Number(id)) && Number(id) > 0;
@@ -418,16 +437,16 @@ async function deletarIntegracao(id, usuarioId) {
   return { mensagem: 'Integração deletada com sucesso', status: 200 };
 }
 
-async function buscarLogs(integracaoId, usuarioId) {
+async function buscarLogs(integracaoId, usuarioId, options = {}) {
   const resultadoBusca = await buscarIntegracao(integracaoId, usuarioId);
   if (resultadoBusca.erro) return resultadoBusca;
 
-  const result = await pool.query(
-    `SELECT * FROM integration_logs
+  const values = [integracaoId, usuarioId];
+  let query = `SELECT * FROM integration_logs
      WHERE integration_id = $1 AND user_id = $2
-     ORDER BY criado_em DESC`,
-    [integracaoId, usuarioId]
-  );
+     ORDER BY criado_em DESC`;
+  query += addPagination(options, values);
+  const result = await pool.query(query, values);
   return { logs: result.rows, status: 200 };
 }
 

@@ -3,42 +3,63 @@
 const { getPool } = require('../config/database');
 const pool = getPool();
 const { logError, registrarLogAcao, registrarHistoricoTarefa, resumoTarefa } = require('../utils/logger');
+const { getPaginationOptions } = require('./paginationContext');
+
+function paginationClause(options, params) {
+  options = getPaginationOptions(options);
+  if (!options || (options.page === undefined && options.limit === undefined)) return '';
+  const page = options.page === undefined ? 1 : Number(options.page);
+  const requestedLimit = options.limit === undefined ? 50 : Number(options.limit);
+  if (!Number.isSafeInteger(page) || page < 1 ||
+      !Number.isSafeInteger(requestedLimit) || requestedLimit < 1) {
+    throw new RangeError('page e limit devem ser inteiros positivos.');
+  }
+  const limit = Math.min(requestedLimit, 100);
+  const offset = (page - 1) * limit;
+  if (!Number.isSafeInteger(offset) || offset > 2147483647) {
+    throw new RangeError('page excede o limite suportado.');
+  }
+  params.push(limit, offset);
+  return ` LIMIT $${params.length - 1} OFFSET $${params.length}`;
+}
 
 function idValido(id) {
   return Number.isInteger(Number(id)) && Number(id) > 0;
 }
 
-async function listarTarefas(usuarioId, filtros) {
+async function listarTarefas(usuarioId, filtros = {}) {
+  const filtro = filtros || {};
   const params = [usuarioId];
   const conditions = ['usuario_id = $1'];
 
-  if (filtros.status) {
-    params.push(filtros.status);
+  if (filtro.status) {
+    params.push(filtro.status);
     conditions.push(`status = $${params.length}`);
   }
-  if (filtros.prioridade) {
-    params.push(filtros.prioridade);
+  if (filtro.prioridade) {
+    params.push(filtro.prioridade);
     conditions.push(`prioridade = $${params.length}`);
   }
-  if (filtros.categoria) {
-    params.push(filtros.categoria);
+  if (filtro.categoria) {
+    params.push(filtro.categoria);
     conditions.push(`categoria = $${params.length}`);
   }
-  if (filtros.busca) {
-    params.push(`%${String(filtros.busca)}%`);
+  if (filtro.busca) {
+    params.push(`%${String(filtro.busca)}%`);
     const p = `$${params.length}`;
     conditions.push(`(titulo ILIKE ${p} OR descricao ILIKE ${p} OR categoria ILIKE ${p})`);
   }
-  if (filtros.data_inicio) {
-    params.push(filtros.data_inicio);
+  if (filtro.data_inicio) {
+    params.push(filtro.data_inicio);
     conditions.push(`prazo >= $${params.length}`);
   }
-  if (filtros.data_fim) {
-    params.push(filtros.data_fim);
+  if (filtro.data_fim) {
+    params.push(filtro.data_fim);
     conditions.push(`prazo <= $${params.length}`);
   }
 
-  const query = 'SELECT * FROM tarefas WHERE ' + conditions.join(' AND ') + ' ORDER BY data_criacao DESC';
+  let query = 'SELECT * FROM tarefas WHERE ' + conditions.join(' AND ') + ' ORDER BY data_criacao DESC';
+  query += paginationClause(filtro, params);
   const result = await pool.query(query, params);
   return result.rows;
 }
@@ -130,7 +151,7 @@ async function deletarTarefa(id, usuarioId) {
   return { mensagem: 'Tarefa deletada com sucesso', status: 200 };
 }
 
-async function buscarHistorico(id, usuarioId) {
+async function buscarHistorico(id, usuarioId, options = {}) {
   if (!idValido(id)) {
     return { erro: 'Tarefa não encontrada', status: 404 };
   }
@@ -140,7 +161,8 @@ async function buscarHistorico(id, usuarioId) {
     return { erro: 'Tarefa não encontrada', status: 404 };
   }
 
-  const result = await pool.query(`
+  const params = [id];
+  let query = `
     SELECT
       th.id,
       th.task_id,
@@ -156,7 +178,9 @@ async function buscarHistorico(id, usuarioId) {
     LEFT JOIN usuarios u ON u.id = th.user_id
     WHERE th.task_id = $1
     ORDER BY th.created_at DESC
-  `, [id]);
+  `;
+  query += paginationClause(options, params);
+  const result = await pool.query(query, params);
 
   return { historico: result.rows, status: 200 };
 }

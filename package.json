@@ -6,7 +6,8 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node server.js",
-    "test": "node tests/run-tests.js"
+    "test": "node tests/run-tests.js",
+    "benchmark": "set NODE_ENV=test&& node scripts/benchmark.js"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",

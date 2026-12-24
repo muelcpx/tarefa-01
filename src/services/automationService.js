@@ -3,8 +3,27 @@
 const { randomUUID } = require('crypto');
 const { getPool } = require('../config/database');
 const { sendDiscordNotification } = require('./integrationService');
+const { getPaginationOptions } = require('./paginationContext');
 
 const pool = getPool();
+function addPagination(options, values) {
+  options = getPaginationOptions(options);
+  if (!options || (options.page === undefined && options.limit === undefined)) return '';
+  const page = options.page === undefined ? 1 : Number(options.page);
+  const requestedLimit = options.limit === undefined ? 50 : Number(options.limit);
+  if (!Number.isSafeInteger(page) || page < 1 ||
+      !Number.isSafeInteger(requestedLimit) || requestedLimit < 1) {
+    throw new RangeError('page e limit devem ser inteiros positivos.');
+  }
+  const limit = Math.min(requestedLimit, 100);
+  const offset = (page - 1) * limit;
+  if (!Number.isSafeInteger(offset) || offset > 2147483647) {
+    throw new RangeError('page excede o limite suportado.');
+  }
+  values.push(limit, offset);
+  return ` LIMIT $${values.length - 1} OFFSET $${values.length}`;
+}
+
 const triggerTypes = new Set([
   'task_overdue',
   'task_completed',
@@ -240,17 +259,17 @@ async function deleteAutomation(id, userId) {
   return result.rows[0] || null;
 }
 
-async function getAutomationExecutions(id, userId) {
+async function getAutomationExecutions(id, userId, options = {}) {
   const automation = await getAutomation(id, userId);
   if (!automation) return null;
-  const result = await pool.query(
-    `SELECT id, automation_id, user_id, task_id, status, details, executed_at
+  const values = [Number(id), userId];
+  let query = `SELECT id, automation_id, user_id, task_id, status, details, executed_at
      FROM automation_executions
      WHERE automation_id = $1 AND user_id = $2
      ORDER BY executed_at DESC
-     LIMIT 100`,
-    [Number(id), userId]
-  );
+     `;
+  query += addPagination(options, values) || ' LIMIT 100';
+  const result = await pool.query(query, values);
   return result.rows;
 }
 

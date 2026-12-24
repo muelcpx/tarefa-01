@@ -134,6 +134,33 @@ async function initializeAutomationDatabase(databasePool = getPool()) {
   await databasePool.query('CREATE INDEX IF NOT EXISTS idx_automations_user ON automations (user_id, created_at DESC)');
   await databasePool.query('CREATE INDEX IF NOT EXISTS idx_automation_executions_history ON automation_executions (automation_id, user_id, executed_at DESC)');
   await databasePool.query(`
+    DO $$
+    BEGIN
+      IF to_regclass('tarefas') IS NOT NULL THEN
+        EXECUTE 'CREATE INDEX IF NOT EXISTS idx_tarefas_usuario_status ON tarefas (usuario_id, status)';
+        EXECUTE 'CREATE INDEX IF NOT EXISTS idx_tarefas_usuario_criacao ON tarefas (usuario_id, data_criacao DESC)';
+        EXECUTE 'CREATE INDEX IF NOT EXISTS idx_tarefas_usuario_prazo ON tarefas (usuario_id, prazo)';
+        EXECUTE 'CREATE INDEX IF NOT EXISTS idx_tarefas_prioridade ON tarefas (prioridade)';
+      END IF;
+      IF to_regclass('task_history') IS NOT NULL THEN
+        EXECUTE 'CREATE INDEX IF NOT EXISTS idx_task_history_user_created ON task_history (user_id, created_at DESC)';
+      END IF;
+      IF to_regclass('processing_jobs') IS NOT NULL THEN
+        EXECUTE 'CREATE INDEX IF NOT EXISTS idx_processing_jobs_user_status ON processing_jobs (user_id, status)';
+      END IF;
+      IF to_regclass('processing_job_items') IS NOT NULL THEN
+        EXECUTE 'CREATE INDEX IF NOT EXISTS idx_processing_job_items_job_status ON processing_job_items (job_id, status)';
+      END IF;
+      IF to_regclass('integration_logs') IS NOT NULL THEN
+        EXECUTE 'CREATE INDEX IF NOT EXISTS idx_integration_logs_user_created ON integration_logs (user_id, criado_em DESC)';
+      END IF;
+      IF to_regclass('automation_executions') IS NOT NULL THEN
+        EXECUTE 'CREATE INDEX IF NOT EXISTS idx_automation_executions_user_executed ON automation_executions (user_id, executed_at DESC)';
+      END IF;
+    END;
+    $$;
+  `);
+  await databasePool.query(`
     CREATE OR REPLACE FUNCTION notify_automation_task_completed() RETURNS trigger AS $$
     BEGIN
       IF NEW.status = 'concluido' AND

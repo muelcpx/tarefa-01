@@ -4,6 +4,7 @@ const { randomUUID } = require('crypto');
 const { getPool } = require('../config/database');
 const { executeWithRetry, runWithConcurrency } = require('../utils/resilience');
 const { logError } = require('../utils/logger');
+const { getPaginationOptions } = require('./paginationContext');
 
 const pool = getPool();
 const handlers = new Map();
@@ -30,6 +31,24 @@ function idValido(id) {
 
 function erroService(mensagem, status) {
   return { erro: mensagem, status };
+}
+
+function addPagination(filters, values) {
+  filters = getPaginationOptions(filters);
+  if (!filters || (filters.page === undefined && filters.limit === undefined)) return '';
+  const page = filters.page === undefined ? 1 : Number(filters.page);
+  const requestedLimit = filters.limit === undefined ? 50 : Number(filters.limit);
+  if (!Number.isSafeInteger(page) || page < 1 ||
+      !Number.isSafeInteger(requestedLimit) || requestedLimit < 1) {
+    throw new RangeError('page e limit devem ser inteiros positivos.');
+  }
+  const limit = Math.min(requestedLimit, 100);
+  const offset = (page - 1) * limit;
+  if (!Number.isSafeInteger(offset) || offset > 2147483647) {
+    throw new RangeError('page excede o limite suportado.');
+  }
+  values.push(limit, offset);
+  return ` LIMIT $${values.length - 1} OFFSET $${values.length}`;
 }
 
 function validarData(valor) {
@@ -754,15 +773,14 @@ async function listJobs(userId, isAdmin, filters = {}) {
     where.push(`created_at < ($${values.length}::date + INTERVAL '1 day')`);
   }
 
-  const result = await pool.query(
-    `SELECT id, user_id, type, status, total_items, processed_items,
+  let query = `SELECT id, user_id, type, status, total_items, processed_items,
             success_items, failed_items, progress, execution_time_ms,
             payload, attempt_history, created_at, started_at, finished_at
      FROM processing_jobs
      ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
-     ORDER BY created_at DESC`,
-    values
-  );
+     ORDER BY created_at DESC`;
+  query += addPagination(filters, values);
+  const result = await pool.query(query, values);
   if (!isAdmin) return { jobs: result.rows };
 
   const indicators = await pool.query(`

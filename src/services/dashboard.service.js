@@ -239,20 +239,181 @@ function generateChartData(tasks, completedTasks, start, end) {
   };
 }
 
+async function getDashboardAggregates(userId, start, end) {
+  const startStr = formatDate(start);
+  const endStr = formatDate(addDays(end, 1));
+  const todayCutoff = new Date();
+  todayCutoff.setHours(0, 0, 0, 0);
+  const today = formatDate(todayCutoff);
+  const todayIsOverdue = todayCutoff.getTime() > new Date(`${today}T00:00:00.000Z`).getTime();
+  const taskRange = `usuario_id = $1 AND data_criacao >= $2::date AND data_criacao < $3::date`;
+  const completedRange = `t.usuario_id = $1
+       AND t.status = 'concluido'
+       AND th.action = 'mudanca_status'
+       AND th.new_value = 'concluido'
+       AND th.created_at >= $2::date
+       AND th.created_at < $3::date`;
+
+  const [
+    indicatorsResult,
+    createdByDayResult,
+    statusResult,
+    priorityResult,
+    categoryResult,
+    completionsResult,
+    completedByDayResult
+  ] = await Promise.all([
+    pool.query(
+      `SELECT
+         COUNT(*)::INTEGER AS total,
+         COUNT(*) FILTER (WHERE status = 'a_fazer')::INTEGER AS pendentes,
+         COUNT(*) FILTER (WHERE status = 'em_desenvolvimento')::INTEGER AS em_desenvolvimento,
+         COUNT(*) FILTER (WHERE status = 'em_revisao')::INTEGER AS em_revisao,
+         COUNT(*) FILTER (WHERE status = 'concluido')::INTEGER AS concluidas,
+         COUNT(*) FILTER (WHERE prioridade = 'urgente')::INTEGER AS urgentes,
+         COUNT(*) FILTER (
+           WHERE status <> 'concluido' AND prazo IS NOT NULL
+             AND (prazo < $4::date OR ($5::BOOLEAN AND prazo = $4::date))
+         )::INTEGER AS atrasadas,
+         COUNT(*) FILTER (WHERE prazo IS NOT NULL)::INTEGER AS tarefas_com_prazo
+       FROM tarefas WHERE ${taskRange}`,
+      [userId, startStr, endStr, today, todayIsOverdue]
+    ),
+    pool.query(
+      `SELECT to_char(data_criacao::date, 'YYYY-MM-DD') AS data,
+              COUNT(*)::INTEGER AS quantidade
+       FROM tarefas WHERE ${taskRange}
+       GROUP BY data_criacao::date ORDER BY data_criacao::date`,
+      [userId, startStr, endStr]
+    ),
+    pool.query(
+      `SELECT status, COUNT(*)::INTEGER AS quantidade
+       FROM tarefas WHERE ${taskRange}
+       GROUP BY status`,
+      [userId, startStr, endStr]
+    ),
+    pool.query(
+      `SELECT prioridade, COUNT(*)::INTEGER AS quantidade
+       FROM tarefas WHERE ${taskRange}
+       GROUP BY prioridade`,
+      [userId, startStr, endStr]
+    ),
+    pool.query(
+      `SELECT COALESCE(categoria, 'Sem categoria') AS categoria,
+              COUNT(*)::INTEGER AS quantidade,
+              MIN(data_criacao) AS primeira_criacao
+       FROM tarefas WHERE ${taskRange}
+       GROUP BY COALESCE(categoria, 'Sem categoria')
+       ORDER BY quantidade DESC, primeira_criacao ASC`,
+      [userId, startStr, endStr]
+    ),
+    pool.query(
+      `SELECT
+         COUNT(*)::INTEGER AS total,
+         COUNT(DISTINCT th.created_at::date)::INTEGER AS dias,
+         AVG(EXTRACT(EPOCH FROM (th.created_at - t.data_criacao)) / 3600.0) AS media_horas,
+         COUNT(*) FILTER (
+           WHERE t.prazo IS NOT NULL AND th.created_at <= t.prazo
+         )::INTEGER AS dentro_prazo,
+         COUNT(*) FILTER (
+           WHERE t.prazo IS NOT NULL AND th.created_at > t.prazo
+         )::INTEGER AS fora_prazo
+       FROM tarefas t
+       JOIN task_history th ON th.task_id = t.id
+       WHERE ${completedRange}`,
+      [userId, startStr, endStr]
+    ),
+    pool.query(
+      `SELECT to_char(th.created_at::date, 'YYYY-MM-DD') AS data,
+              COUNT(*)::INTEGER AS quantidade
+       FROM tarefas t
+       JOIN task_history th ON th.task_id = t.id
+       WHERE ${completedRange}
+       GROUP BY th.created_at::date ORDER BY th.created_at::date`,
+      [userId, startStr, endStr]
+    )
+  ]);
+
+  const indicators = indicatorsResult.rows[0];
+  const completion = completionsResult.rows[0];
+  const total = Number(indicators.total);
+  const deadlines = Number(indicators.tarefas_com_prazo);
+  const completedCount = Number(completion.total);
+  const completedDays = Number(completion.dias);
+
+  const createdByDay = Object.fromEntries(
+    createdByDayResult.rows.map((row) => [row.data, Number(row.quantidade)])
+  );
+  const completedByDay = Object.fromEntries(
+    completedByDayResult.rows.map((row) => [row.data, Number(row.quantidade)])
+  );
+  const statusCounts = new Map(statusResult.rows.map((row) => [row.status, Number(row.quantidade)]));
+  const priorityCounts = new Map(priorityResult.rows.map((row) => [row.prioridade, Number(row.quantidade)]));
+
+  const criadasPorDia = {};
+  const concluidasPorDia = {};
+  for (let day = new Date(start); day <= end; day = addDays(day, 1)) {
+    const key = formatDate(day);
+    criadasPorDia[key] = createdByDay[key] || 0;
+    concluidasPorDia[key] = completedByDay[key] || 0;
+  }
+  const evolucao = Object.keys(criadasPorDia).map((data) => ({
+    data,
+    criadas: criadasPorDia[data],
+    concluidas: concluidasPorDia[data]
+  }));
+  const distribuicaoStatus = ['a_fazer', 'em_desenvolvimento', 'em_revisao', 'concluido']
+    .map((status) => ({ status, quantidade: statusCounts.get(status) || 0 }));
+  const distribuicaoPrioridade = ['baixa', 'media', 'alta', 'urgente']
+    .map((prioridade) => ({ prioridade, quantidade: priorityCounts.get(prioridade) || 0 }));
+  const distribuicaoCategoria = categoryResult.rows.map((row) => ({
+    categoria: row.categoria,
+    quantidade: Number(row.quantidade)
+  }));
+
+  return {
+    indicadores: {
+      total,
+      pendentes: Number(indicators.pendentes),
+      em_desenvolvimento: Number(indicators.em_desenvolvimento),
+      em_revisao: Number(indicators.em_revisao),
+      concluidas: Number(indicators.concluidas),
+      atrasadas: Number(indicators.atrasadas),
+      urgentes: Number(indicators.urgentes),
+      taxa_conclusao: total > 0
+        ? Math.round((Number(indicators.concluidas) / total) * 100)
+        : null,
+      taxa_atraso: deadlines > 0
+        ? Math.round((Number(indicators.atrasadas) / deadlines) * 100)
+        : null,
+      media_concluidas_por_dia: completedCount > 0 && completedDays > 0
+        ? Number((completedCount / completedDays).toFixed(2))
+        : null,
+      tempo_medio_conclusao_horas: completedCount > 0
+        ? Number(Number(completion.media_horas).toFixed(2))
+        : null
+    },
+    graficos: {
+      evolucao_criadas_vs_concluidas: evolucao,
+      distribuicao_status: distribuicaoStatus,
+      distribuicao_prioridade: distribuicaoPrioridade,
+      distribuicao_categoria: distribuicaoCategoria,
+      evolucao_produtividade: evolucao.map(({ data, concluidas }) => ({ data, concluidas })),
+      concluida_dentro_vs_fora_prazo: [
+        { tipo: 'dentro_prazo', quantidade: Number(completion.dentro_prazo) },
+        { tipo: 'fora_prazo', quantidade: Number(completion.fora_prazo) }
+      ]
+    }
+  };
+}
+
 async function gerarDashboard(usuarioId, { period = '7d', startDate, endDate } = {}) {
   const { start, end } = getPeriodRange(period, startDate, endDate);
   if (!start || !end) {
     return { erro: 'Período inválido', status: 400 };
   }
 
-  const [tasks, completedTasks, completionTimes] = await Promise.all([
-    getTasksInPeriod(usuarioId, start, end),
-    getCompletedTasksInPeriod(usuarioId, start, end),
-    getTaskHistoryForCompletionTime(usuarioId, start, end)
-  ]);
-
-  const indicadores = calculateIndicators(tasks, completedTasks, completionTimes);
-  const graficos = generateChartData(tasks, completedTasks, start, end);
+  const { indicadores, graficos } = await getDashboardAggregates(usuarioId, start, end);
 
   return {
     status: 200,

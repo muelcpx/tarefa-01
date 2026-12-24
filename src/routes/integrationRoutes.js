@@ -3,6 +3,7 @@
 const express = require('express');
 const { autenticar } = require('../middlewares/auth');
 const { validateIntegration } = require('../validators');
+const { paginationMiddleware } = require('./pagination');
 const {
   getIntegracoes,
   postIntegracao,
@@ -32,6 +33,6 @@ router.put('/:id', validationMiddleware((body) => validateIntegration(body, true
 router.patch('/:id/toggle', patchToggleIntegracao);
 router.delete('/:id', deleteIntegracao);
 router.post('/:id/test', postTestConnection);
-router.get('/:id/logs', getIntegrationLogs);
+router.get('/:id/logs', paginationMiddleware, getIntegrationLogs);
 
 module.exports = router;
