@@ -123,7 +123,7 @@ function sslConfig(env = process.env) {
   }
 
   const config = { rejectUnauthorized };
-  if (env.DB_SSL_CA) config.ca = env.DB_SSL_CA;
+  if (env.DB_SSL_CA) config.ca = env.DB_SSL_CA.replace(/\\n/g, '\n');
   if (env.DB_SSL_CA_FILE) {
     const filename = path.resolve(env.DB_SSL_CA_FILE);
     config.ca = fs.readFileSync(filename, 'utf8');
