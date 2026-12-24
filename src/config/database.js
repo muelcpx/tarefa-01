@@ -2,10 +2,10 @@
 
 const bcrypt = require('bcryptjs');
 const { Pool } = require('pg');
-const { assertTestDatabaseSafety } = require('./index');
+const { assertTestDatabaseSafety, ensureTestSchema } = require('./index');
 
 function getDatabaseConfig() {
-  assertTestDatabaseSafety();
+  const useTestSchema = assertTestDatabaseSafety();
   const connectionString = process.env.NODE_ENV === 'test'
     ? process.env.TEST_DATABASE_URL || process.env.DATABASE_URL_TEST
     : process.env.DATABASE_URL;
@@ -20,7 +20,11 @@ function getDatabaseConfig() {
     ? false
     : { rejectUnauthorized: process.env.DB_SSL_REJECT_UNAUTHORIZED !== 'false' };
 
-  return { connectionString, ssl };
+  return {
+    connectionString,
+    ssl,
+    ...(useTestSchema ? { options: '-c search_path=test' } : {})
+  };
 }
 
 let pool = null;
@@ -33,6 +37,7 @@ function getPool() {
 
 async function initializeDatabase() {
   const pool = getPool();
+  await ensureTestSchema(pool);
   await pool.query(`
     CREATE TABLE IF NOT EXISTS usuarios (
       id SERIAL PRIMARY KEY,
@@ -46,6 +51,7 @@ async function initializeDatabase() {
     )
   `);
   await pool.query('ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS sessions_invalidated_at TIMESTAMPTZ');
+  await pool.query('ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0');
   await pool.query(`
     CREATE TABLE IF NOT EXISTS tarefas (
       id SERIAL PRIMARY KEY,

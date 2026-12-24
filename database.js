@@ -2,10 +2,10 @@
 
 const bcrypt = require('bcryptjs');
 const { Pool } = require('pg');
-const { assertTestDatabaseSafety } = require('./src/config');
+const { assertTestDatabaseSafety, ensureTestSchema } = require('./src/config');
 
 function getDatabaseConfig() {
-  assertTestDatabaseSafety();
+  const useTestSchema = assertTestDatabaseSafety();
   const connectionString = process.env.NODE_ENV === 'test'
     ? process.env.TEST_DATABASE_URL || process.env.DATABASE_URL_TEST
     : process.env.DATABASE_URL;
@@ -20,7 +20,11 @@ function getDatabaseConfig() {
     ? false
     : { rejectUnauthorized: process.env.DB_SSL_REJECT_UNAUTHORIZED !== 'false' };
 
-  return { connectionString, ssl };
+  return {
+    connectionString,
+    ssl,
+    ...(useTestSchema ? { options: '-c search_path=test' } : {})
+  };
 }
 
 let pool = null;
@@ -32,7 +36,9 @@ function getPool() {
 }
 
 async function initializeDatabase() {
-  await pool.query(`
+  const databasePool = getPool();
+  await ensureTestSchema(databasePool);
+  await databasePool.query(`
     CREATE TABLE IF NOT EXISTS usuarios (
       id SERIAL PRIMARY KEY,
       nome TEXT NOT NULL,
@@ -44,8 +50,9 @@ async function initializeDatabase() {
       criado_em TIMESTAMP DEFAULT NOW()
     )
   `);
-  await pool.query('ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS sessions_invalidated_at TIMESTAMPTZ');
-  await pool.query(`
+  await databasePool.query('ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS sessions_invalidated_at TIMESTAMPTZ');
+  await databasePool.query('ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0');
+  await databasePool.query(`
     CREATE TABLE IF NOT EXISTS tarefas (
       id SERIAL PRIMARY KEY,
       titulo TEXT NOT NULL,
@@ -58,8 +65,8 @@ async function initializeDatabase() {
       usuario_id INTEGER REFERENCES usuarios(id) ON DELETE CASCADE
     )
   `);
-  await pool.query('ALTER TABLE tarefas ADD COLUMN IF NOT EXISTS usuario_id INTEGER REFERENCES usuarios(id) ON DELETE CASCADE');
-  await pool.query(`
+  await databasePool.query('ALTER TABLE tarefas ADD COLUMN IF NOT EXISTS usuario_id INTEGER REFERENCES usuarios(id) ON DELETE CASCADE');
+  await databasePool.query(`
     CREATE TABLE IF NOT EXISTS logs_sistema (
       id SERIAL PRIMARY KEY,
       usuario_id INTEGER,
@@ -71,7 +78,7 @@ async function initializeDatabase() {
       criado_em TIMESTAMP DEFAULT NOW()
     )
   `);
-  await pool.query(`
+  await databasePool.query(`
     CREATE TABLE IF NOT EXISTS revoked_tokens (
       jti UUID PRIMARY KEY,
       usuario_id INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
@@ -80,10 +87,10 @@ async function initializeDatabase() {
       motivo TEXT NOT NULL CHECK (motivo IN ('logout', 'troca_senha'))
     )
   `);
-  await pool.query('CREATE INDEX IF NOT EXISTS idx_revoked_tokens_expires_at ON revoked_tokens (expires_at)');
-  await pool.query('CREATE INDEX IF NOT EXISTS idx_logs_sistema_criado_em ON logs_sistema (criado_em DESC)');
-  await pool.query('CREATE INDEX IF NOT EXISTS idx_logs_sistema_tipo ON logs_sistema (tipo)');
-  await pool.query(`CREATE TABLE IF NOT EXISTS task_history (
+  await databasePool.query('CREATE INDEX IF NOT EXISTS idx_revoked_tokens_expires_at ON revoked_tokens (expires_at)');
+  await databasePool.query('CREATE INDEX IF NOT EXISTS idx_logs_sistema_criado_em ON logs_sistema (criado_em DESC)');
+  await databasePool.query('CREATE INDEX IF NOT EXISTS idx_logs_sistema_tipo ON logs_sistema (tipo)');
+  await databasePool.query(`CREATE TABLE IF NOT EXISTS task_history (
     id SERIAL PRIMARY KEY,
     task_id INTEGER NOT NULL REFERENCES tarefas(id) ON DELETE CASCADE,
     user_id INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
@@ -93,13 +100,14 @@ async function initializeDatabase() {
     new_value TEXT,
     created_at TIMESTAMPTZ DEFAULT NOW()
   )`);
-  await pool.query(`CREATE INDEX IF NOT EXISTS idx_task_history_task_id ON task_history (task_id)`);
-  await pool.query(`CREATE INDEX IF NOT EXISTS idx_task_history_created_at ON task_history (created_at DESC)`);
-  await pool.query('DELETE FROM revoked_tokens WHERE expires_at <= NOW()');
-  await initializeAutomationDatabase(pool);
+  await databasePool.query(`CREATE INDEX IF NOT EXISTS idx_task_history_task_id ON task_history (task_id)`);
+  await databasePool.query(`CREATE INDEX IF NOT EXISTS idx_task_history_created_at ON task_history (created_at DESC)`);
+  await databasePool.query('DELETE FROM revoked_tokens WHERE expires_at <= NOW()');
+  await initializeAutomationDatabase(databasePool);
 }
 
 async function initializeAutomationDatabase(databasePool = getPool()) {
+  await ensureTestSchema(databasePool);
   await databasePool.query(`
     CREATE TABLE IF NOT EXISTS automations (
       id SERIAL PRIMARY KEY,
@@ -219,7 +227,8 @@ async function initializeAutomationDatabase(databasePool = getPool()) {
 }
 
 async function seedAdmin() {
-  const existing = await pool.query("SELECT id FROM usuarios WHERE papel = 'admin' LIMIT 1");
+  const databasePool = getPool();
+  const existing = await databasePool.query("SELECT id FROM usuarios WHERE papel = 'admin' LIMIT 1");
   if (existing.rowCount > 0) return;
 
   const password = process.env.ADMIN_INITIAL_PASSWORD;
@@ -240,7 +249,7 @@ async function seedAdmin() {
   }
 
   const hash = await bcrypt.hash(password, 12);
-  const result = await pool.query(
+  const result = await databasePool.query(
     `INSERT INTO usuarios (nome, email, senha_hash, papel, ativo)
      VALUES ($1, $2, $3, 'admin', true)
      ON CONFLICT (email) DO NOTHING
@@ -262,7 +271,7 @@ async function revokeToken(client, token, reason) {
 }
 
 async function closeDatabase() {
-  await pool.end();
+  if (pool) await pool.end();
 }
 
 module.exports = { closeDatabase, initializeAutomationDatabase, initializeDatabase, pool, revokeToken, seedAdmin };

@@ -4,18 +4,22 @@ process.env.NODE_ENV = 'test';
 
 const path = require('node:path');
 const dotenv = require('dotenv');
+const productionDatabaseUrl = process.env.DATABASE_URL;
 const testEnv = dotenv.config({
   path: path.resolve(__dirname, '..', '.env.test'),
-  override: true
+  override: false
 });
 
 if (testEnv.error) throw testEnv.error;
-const testDatabaseUrl = testEnv.parsed.DATABASE_URL_TEST || testEnv.parsed.DATABASE_URL;
+const testDatabaseUrl = testEnv.parsed.TEST_DATABASE_URL
+  || testEnv.parsed.DATABASE_URL_TEST
+  || testEnv.parsed.DATABASE_URL;
 if (!testDatabaseUrl) {
   throw new Error('.env.test precisa definir DATABASE_URL_TEST ou DATABASE_URL.');
 }
+process.env.TEST_DATABASE_URL = testDatabaseUrl;
 process.env.DATABASE_URL_TEST = testDatabaseUrl;
-process.env.DATABASE_URL = testDatabaseUrl;
+if (productionDatabaseUrl) process.env.DATABASE_URL = productionDatabaseUrl;
 
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');

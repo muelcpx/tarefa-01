@@ -24,11 +24,19 @@ function databaseIdentity(connectionString) {
   if (!url.hostname || !name) {
     throw new Error('A URL do PostgreSQL deve informar o host e o nome do banco.');
   }
-  return `${url.hostname.toLowerCase()}:${url.port || '5432'}/${name}`;
+  return `${databaseServerIdentity(connectionString)}/${name}`;
+}
+
+function databaseServerIdentity(connectionString) {
+  const url = new URL(connectionString);
+  if (!['postgres:', 'postgresql:'].includes(url.protocol) || !url.hostname) {
+    throw new Error('A URL do PostgreSQL deve informar um host válido.');
+  }
+  return `${url.hostname.toLowerCase()}:${url.port || '5432'}`;
 }
 
 function assertTestDatabaseSafety(env = process.env) {
-  if (env.NODE_ENV !== 'test') return;
+  if (env.NODE_ENV !== 'test') return false;
 
   const testUrl = env.TEST_DATABASE_URL || env.DATABASE_URL_TEST;
   if (!testUrl) {
@@ -38,16 +46,63 @@ function assertTestDatabaseSafety(env = process.env) {
     throw new Error('DATABASE_URL deve ser configurada para validar o isolamento do banco de testes.');
   }
 
-  let testIdentity;
-  let productionIdentity;
+  let testServer;
+  let productionServer;
   try {
-    testIdentity = databaseIdentity(testUrl);
-    productionIdentity = databaseIdentity(env.DATABASE_URL);
+    databaseIdentity(testUrl);
+    databaseIdentity(env.DATABASE_URL);
+    testServer = databaseServerIdentity(testUrl);
+    productionServer = databaseServerIdentity(env.DATABASE_URL);
   } catch (error) {
     throw new Error(`Configuração insegura do banco de testes: ${error.message}`);
   }
-  if (testIdentity === productionIdentity) {
-    throw new Error('Banco de testes e banco de produção apontam para o mesmo banco. Execução bloqueada.');
+  if (testServer === productionServer && env.TEST_DATABASE_SCHEMA && env.TEST_DATABASE_SCHEMA !== 'test') {
+    throw new Error('Quando o banco de testes usa o servidor de produção, TEST_DATABASE_SCHEMA deve ser "test".');
+  }
+  return testServer === productionServer;
+}
+
+async function ensureTestSchema(databasePool, env = process.env) {
+  if (!assertTestDatabaseSafety(env)) return;
+
+  const client = await databasePool.connect();
+  let transactionStarted = false;
+  try {
+    const active = await client.query(
+      "SELECT current_setting('search_path') AS search_path"
+    );
+    const activePath = String(active.rows[0] && active.rows[0].search_path || '')
+      .split(',')
+      .map((schema) => schema.trim().replace(/^\"|\"$/g, '').toLowerCase())
+      .filter(Boolean);
+    if (activePath.length !== 1 || activePath[0] !== 'test') {
+      throw new Error('Isolamento de testes inválido: o search_path ativo deve conter somente o schema "test".');
+    }
+
+    await client.query('BEGIN');
+    transactionStarted = true;
+    await client.query("SELECT pg_advisory_xact_lock(0, hashtext('challenge005_test_schema_bootstrap'))");
+    await client.query('CREATE SCHEMA IF NOT EXISTS test');
+    const result = await client.query(
+      "SELECT current_schema() AS schema, current_setting('search_path') AS search_path"
+    );
+    const row = result.rows[0] || {};
+    const verifiedPath = String(row.search_path || '')
+      .split(',')
+      .map((schema) => schema.trim().replace(/^\"|\"$/g, '').toLowerCase())
+      .filter(Boolean);
+
+    if (row.schema !== 'test' || verifiedPath.length !== 1 || verifiedPath[0] !== 'test') {
+      throw new Error('Isolamento de testes inválido: o schema e o search_path ativos devem ser exatamente "test".');
+    }
+
+    await client.query('COMMIT');
+    transactionStarted = false;
+  } catch (error) {
+    if (transactionStarted) await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
   }
 }
 
@@ -75,7 +130,7 @@ function sslConfig(env = process.env) {
 }
 
 function databaseConfig(env = process.env) {
-  assertTestDatabaseSafety(env);
+  const useTestSchema = assertTestDatabaseSafety(env);
   const connectionString = databaseUrl(env);
   if (!connectionString) {
     const variable = env.NODE_ENV === 'test' ? 'TEST_DATABASE_URL' : 'DATABASE_URL';
@@ -93,6 +148,7 @@ function databaseConfig(env = process.env) {
   return {
     connectionString,
     ssl: sslConfig(env),
+    ...(useTestSchema ? { options: '-c search_path=test' } : {}),
     max: Number(env.DB_POOL_MAX) || 10,
     idleTimeoutMillis: 30000,
     connectionTimeoutMillis: Number(env.DB_CONNECT_TIMEOUT_MS) || 10000
@@ -104,5 +160,6 @@ module.exports = {
   databaseConfig,
   databaseName,
   databaseUrl,
+  ensureTestSchema,
   sslConfig
 };
