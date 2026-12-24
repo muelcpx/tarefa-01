@@ -6,30 +6,32 @@ const crypto = require('crypto');
 const { spawnSync } = require('child_process');
 const dotenv = require('dotenv');
 
-const inheritedDatabaseUrl = process.env.DATABASE_URL;
 process.env.NODE_ENV = 'test';
 const root = path.resolve(__dirname, '..');
-dotenv.config({ path: path.join(root, '.env.test'), override: true, quiet: true });
-const productionEnvPath = path.join(root, '.env');
-const productionEnv = fs.existsSync(productionEnvPath)
-  ? dotenv.parse(fs.readFileSync(productionEnvPath))
+const testEnvPath = path.join(root, '.env.test');
+const testEnv = fs.existsSync(testEnvPath)
+  ? dotenv.parse(fs.readFileSync(testEnvPath))
   : {};
-dotenv.config({ path: productionEnvPath, override: false, quiet: true });
-const productionDatabaseUrl = inheritedDatabaseUrl || productionEnv.DATABASE_URL;
+dotenv.config({ path: testEnvPath, override: true, quiet: true });
 
 try {
-  if (!productionDatabaseUrl) {
-    throw new Error('Testes abortados: DATABASE_URL de produção deve estar configurada para validar o isolamento.');
-  }
-  process.env.DATABASE_URL = productionDatabaseUrl;
-  const testDatabaseUrl = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL_TEST;
+  const testDatabaseUrl = process.env.TEST_DATABASE_URL
+    || process.env.DATABASE_URL_TEST
+    || testEnv.DATABASE_URL;
   if (!testDatabaseUrl) {
     throw new Error('Testes abortados: configure TEST_DATABASE_URL em .env.test.');
   }
   process.env.TEST_DATABASE_URL = testDatabaseUrl;
-  if (!process.env.ADMIN_INITIAL_PASSWORD) {
-    process.env.ADMIN_INITIAL_PASSWORD = `Test-${crypto.randomBytes(32).toString('hex')}9A`;
-  }
+  process.env.DATABASE_URL_TEST = testDatabaseUrl;
+  delete process.env.DATABASE_URL;
+  process.env.ADMIN_INITIAL_PASSWORD = testEnv.ADMIN_INITIAL_PASSWORD
+    || `Test-${crypto.randomBytes(32).toString('hex')}9A`;
+  process.env.INTEGRATION_ENCRYPTION_KEY = testEnv.INTEGRATION_ENCRYPTION_KEY
+    || crypto.randomBytes(32).toString('base64');
+  process.env.JWT_SECRET = testEnv.JWT_SECRET
+    || crypto.randomBytes(32).toString('hex');
+  if (testEnv.ADMIN_INITIAL_EMAIL) process.env.ADMIN_INITIAL_EMAIL = testEnv.ADMIN_INITIAL_EMAIL;
+  else delete process.env.ADMIN_INITIAL_EMAIL;
 
   const { validateTestEnvironment } = require('./test-database');
   validateTestEnvironment(process.env);

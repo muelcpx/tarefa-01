@@ -2,11 +2,12 @@
 
 const bcrypt = require('bcryptjs');
 const { Pool } = require('pg');
-const { assertTestDatabaseSafety, ensureTestSchema } = require('./index');
+const { ensureTestSchema, sslConfig, validateEnvironment } = require('./index');
 
 function getDatabaseConfig() {
-  const useTestSchema = assertTestDatabaseSafety();
-  const connectionString = process.env.NODE_ENV === 'test'
+  const environment = validateEnvironment();
+  const useTestSchema = environment === 'test';
+  const connectionString = environment === 'test'
     ? process.env.TEST_DATABASE_URL || process.env.DATABASE_URL_TEST
     : process.env.DATABASE_URL;
   if (!connectionString) {
@@ -16,9 +17,9 @@ function getDatabaseConfig() {
   }
 
   const isLocal = connectionString.includes('localhost') || connectionString.includes('127.0.0.1');
-  const ssl = isLocal
+  const ssl = isLocal && environment !== 'production'
     ? false
-    : { rejectUnauthorized: process.env.DB_SSL_REJECT_UNAUTHORIZED !== 'false' };
+    : sslConfig();
 
   return {
     connectionString,

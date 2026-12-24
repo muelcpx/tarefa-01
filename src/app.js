@@ -1,6 +1,5 @@
 'use strict';
 
-require('dotenv').config();
 const express = require('express');
 const { rateLimit } = require('express-rate-limit');
 const fs = require('fs');
@@ -117,10 +116,18 @@ app.post('/api/presenca', autenticar, (req, res, next) => {
   next();
 }, postPresenca);
 
-// Health check
-app.get('/api/health', (req, res) => {
-  res.json({ status: 'ok' });
-});
+async function healthCheck(req, res) {
+  try {
+    await pool.query('SELECT 1');
+    res.status(200).json({ status: 'ok', database: 'connected' });
+  } catch (error) {
+    logError('Health check database connection failed', error);
+    res.status(503).json({ status: 'error', database: 'unavailable' });
+  }
+}
+
+app.get('/health', healthCheck);
+app.get('/api/health', healthCheck);
 
 // 404 para rotas /api não encontradas
 app.use('/api', (req, res) => {

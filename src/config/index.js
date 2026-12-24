@@ -3,8 +3,18 @@
 const fs = require('fs');
 const path = require('path');
 
+const supportedEnvironments = new Set(['development', 'test', 'production']);
+
+function environmentName(env = process.env) {
+  const environment = env.NODE_ENV || 'development';
+  if (!supportedEnvironments.has(environment)) {
+    throw new Error('NODE_ENV deve ser development, test ou production.');
+  }
+  return environment;
+}
+
 function databaseUrl(env) {
-  return env.NODE_ENV === 'test'
+  return environmentName(env) === 'test'
     ? env.TEST_DATABASE_URL || env.DATABASE_URL_TEST
     : env.DATABASE_URL;
 }
@@ -36,30 +46,21 @@ function databaseServerIdentity(connectionString) {
 }
 
 function assertTestDatabaseSafety(env = process.env) {
-  if (env.NODE_ENV !== 'test') return false;
+  if (environmentName(env) !== 'test') return false;
 
   const testUrl = env.TEST_DATABASE_URL || env.DATABASE_URL_TEST;
   if (!testUrl) {
     throw new Error('TEST_DATABASE_URL deve ser configurada antes de executar testes.');
   }
-  if (!env.DATABASE_URL) {
-    throw new Error('DATABASE_URL deve ser configurada para validar o isolamento do banco de testes.');
-  }
-
-  let testServer;
-  let productionServer;
   try {
     databaseIdentity(testUrl);
-    databaseIdentity(env.DATABASE_URL);
-    testServer = databaseServerIdentity(testUrl);
-    productionServer = databaseServerIdentity(env.DATABASE_URL);
   } catch (error) {
     throw new Error(`Configuração insegura do banco de testes: ${error.message}`);
   }
-  if (testServer === productionServer && env.TEST_DATABASE_SCHEMA && env.TEST_DATABASE_SCHEMA !== 'test') {
-    throw new Error('Quando o banco de testes usa o servidor de produção, TEST_DATABASE_SCHEMA deve ser "test".');
+  if (env.TEST_DATABASE_SCHEMA && env.TEST_DATABASE_SCHEMA !== 'test') {
+    throw new Error('TEST_DATABASE_SCHEMA deve ser exatamente "test".');
   }
-  return testServer === productionServer;
+  return true;
 }
 
 async function ensureTestSchema(databasePool, env = process.env) {
@@ -107,19 +108,21 @@ async function ensureTestSchema(databasePool, env = process.env) {
 }
 
 function sslConfig(env = process.env) {
-  const production = env.NODE_ENV === 'production';
-  const local = env.NODE_ENV === 'development' || env.NODE_ENV === 'test';
+  const environment = environmentName(env);
+  const production = environment === 'production';
+  const local = environment === 'development' || environment === 'test';
   const disable = env.DB_SSL_DISABLE === 'true';
+  const rejectUnauthorized = env.DB_SSL_REJECT_UNAUTHORIZED !== 'false';
 
-  if (production && disable) {
-    throw new Error('DB_SSL_DISABLE não pode ser habilitado em produção.');
+  if (production && (disable || !rejectUnauthorized)) {
+    throw new Error('DB_SSL_DISABLE e DB_SSL_REJECT_UNAUTHORIZED=false são proibidos em produção.');
   }
   if (disable) {
     if (!local) throw new Error('SSL só pode ser desabilitado em desenvolvimento ou testes locais.');
     return false;
   }
 
-  const config = { rejectUnauthorized: true };
+  const config = { rejectUnauthorized };
   if (env.DB_SSL_CA) config.ca = env.DB_SSL_CA;
   if (env.DB_SSL_CA_FILE) {
     const filename = path.resolve(env.DB_SSL_CA_FILE);
@@ -129,21 +132,33 @@ function sslConfig(env = process.env) {
   return config;
 }
 
-function databaseConfig(env = process.env) {
-  const useTestSchema = assertTestDatabaseSafety(env);
+function validateEnvironment(env = process.env) {
+  const environment = environmentName(env);
+  const port = Number(env.PORT || 3000);
+  if (!Number.isInteger(port) || port < 0 || port > 65535 || (environment !== 'test' && port === 0)) {
+    throw new Error('PORT deve ser um inteiro entre 1 e 65535 (ou 0 somente em testes).');
+  }
   const connectionString = databaseUrl(env);
   if (!connectionString) {
-    const variable = env.NODE_ENV === 'test' ? 'TEST_DATABASE_URL' : 'DATABASE_URL';
+    const variable = environment === 'test' ? 'TEST_DATABASE_URL' : 'DATABASE_URL';
     throw new Error(`${variable} deve ser configurada.`);
   }
+  try {
+    databaseIdentity(connectionString);
+  } catch (error) {
+    throw new Error(`Configuração inválida para ${environment}: ${error.message}`);
+  }
+  if (environment === 'test') assertTestDatabaseSafety(env);
+  if (environment === 'production' && !env.INTEGRATION_ENCRYPTION_KEY) {
+    throw new Error('INTEGRATION_ENCRYPTION_KEY deve ser configurada em produção.');
+  }
+  return environment;
+}
 
-  const url = new URL(connectionString);
-  if (!['postgres:', 'postgresql:'].includes(url.protocol)) {
-    throw new Error('A conexão do banco deve usar o protocolo PostgreSQL.');
-  }
-  if (!databaseName(connectionString)) {
-    throw new Error('A URL do PostgreSQL deve informar o nome do banco.');
-  }
+function databaseConfig(env = process.env) {
+  const environment = validateEnvironment(env);
+  const useTestSchema = environment === 'test';
+  const connectionString = databaseUrl(env);
 
   return {
     connectionString,
@@ -160,6 +175,8 @@ module.exports = {
   databaseConfig,
   databaseName,
   databaseUrl,
+  environmentName,
   ensureTestSchema,
-  sslConfig
+  sslConfig,
+  validateEnvironment
 };

@@ -5,7 +5,7 @@ const pool = getPool();
 
 function parseDate(dateStr) {
   if (!dateStr) return null;
-  const d = new Date(dateStr + 'T00:00:00');
+  const d = new Date(dateStr + 'T00:00:00.000Z');
   return isNaN(d.getTime()) ? null : d;
 }
 
@@ -15,13 +15,13 @@ function formatDate(date) {
 
 function addDays(date, days) {
   const result = new Date(date);
-  result.setDate(result.getDate() + days);
+  result.setUTCDate(result.getUTCDate() + days);
   return result;
 }
 
 function getPeriodRange(period, startDate, endDate) {
   const now = new Date();
-  now.setHours(0, 0, 0, 0);
+  now.setUTCHours(0, 0, 0, 0);
   let start, end;
 
   if (period === 'custom' && startDate && endDate) {
@@ -49,12 +49,12 @@ function getPeriodRange(period, startDate, endDate) {
       end = new Date(now);
       break;
     case 'this_month':
-      start = new Date(now.getFullYear(), now.getMonth(), 1);
+      start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
       end = new Date(now);
       break;
     case 'last_month':
-      start = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-      end = new Date(now.getFullYear(), now.getMonth(), 0);
+      start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
+      end = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 0));
       break;
     default:
       start = addDays(now, -6);
@@ -124,7 +124,7 @@ function calculateIndicators(tasks, completedTasks, completionTimes) {
   const urgentes = tasks.filter(t => t.prioridade === 'urgente').length;
 
   const hoje = new Date();
-  hoje.setHours(0, 0, 0, 0);
+  hoje.setUTCHours(0, 0, 0, 0);
   const atrasadas = tasks.filter(t =>
     t.status !== 'concluido' &&
     t.prazo &&
@@ -243,7 +243,7 @@ async function getDashboardAggregates(userId, start, end) {
   const startStr = formatDate(start);
   const endStr = formatDate(addDays(end, 1));
   const todayCutoff = new Date();
-  todayCutoff.setHours(0, 0, 0, 0);
+  todayCutoff.setUTCHours(0, 0, 0, 0);
   const today = formatDate(todayCutoff);
   const todayIsOverdue = todayCutoff.getTime() > new Date(`${today}T00:00:00.000Z`).getTime();
   const taskRange = `usuario_id = $1 AND data_criacao >= $2::date AND data_criacao < $3::date`;

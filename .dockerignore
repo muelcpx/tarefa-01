@@ -1,0 +1,12 @@
+node_modules
+.git
+.env*
+tests/
+docs/
+logs/
+*.log
+*.dump
+*.backup
+*.sql.gz
+npm-debug.log*
+coverage/

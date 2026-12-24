@@ -266,6 +266,7 @@ async function updateJobProgress(jobId, database = pool, workerToken = null) {
 
 async function processOneItem(job, handlerInfo, item) {
   const controller = jobAbortControllers.get(String(job.id));
+  let processed = false;
   const context = {
     jobId: job.id,
     userId: job.user_id,
@@ -288,27 +289,13 @@ async function processOneItem(job, handlerInfo, item) {
           transactionOpen = true;
 
           const jobStatus = await client.query(
-            'SELECT status, worker_token FROM processing_jobs WHERE id = $1 FOR SHARE',
+            'SELECT status, worker_token FROM processing_jobs WHERE id = $1 FOR KEY SHARE',
             [job.id]
           );
           if (!jobStatus.rows[0] ||
               jobStatus.rows[0].status !== 'processando' ||
               jobStatus.rows[0].worker_token !== context.workerToken) {
             throw new Error('O job foi recuperado ou cancelado; o item não será executado.');
-          }
-
-          const itemState = await client.query(
-            'SELECT status FROM processing_job_items WHERE id = $1 FOR UPDATE',
-            [item.id]
-          );
-          const currentItemStatus = itemState.rows[0] && itemState.rows[0].status;
-          if (currentItemStatus === 'concluido' || currentItemStatus === 'falhou') {
-            await client.query('COMMIT');
-            transactionOpen = false;
-            return { alreadySettled: true };
-          }
-          if (!['processando', 'external_sent'].includes(currentItemStatus)) {
-            throw new Error('O item não está reservado para processamento.');
           }
 
           if (context.signal && context.signal.aborted) {
@@ -324,7 +311,7 @@ async function processOneItem(job, handlerInfo, item) {
                 throw new TypeError('idempotencySupported deve ser um valor booleano.');
               }
               const activeJob = await client.query(
-                'SELECT status, worker_token FROM processing_jobs WHERE id = $1 FOR SHARE',
+                'SELECT status, worker_token FROM processing_jobs WHERE id = $1 FOR KEY SHARE',
                 [job.id]
               );
               if (!activeJob.rows[0] ||
@@ -351,7 +338,6 @@ async function processOneItem(job, handlerInfo, item) {
                 idempotency_supported: idempotencySupported,
                 at: new Date().toISOString()
               }, client);
-              await updateJobProgress(job.id, client, context.workerToken);
               // Persist the uncertainty marker before the handler sends the external request.
               await client.query('COMMIT');
               transactionOpen = false;
@@ -389,14 +375,16 @@ async function processOneItem(job, handlerInfo, item) {
             throw error;
           }
 
-          const activeJob = await client.query(
-            'SELECT status, worker_token FROM processing_jobs WHERE id = $1 FOR SHARE',
-            [job.id]
-          );
-          if (!activeJob.rows[0] ||
-              activeJob.rows[0].status !== 'processando' ||
-              activeJob.rows[0].worker_token !== context.workerToken) {
-            throw new Error('O job foi cancelado; as alterações do item foram revertidas.');
+          if (externalState.sent) {
+            const activeJob = await client.query(
+              'SELECT status, worker_token FROM processing_jobs WHERE id = $1 FOR KEY SHARE',
+              [job.id]
+            );
+            if (!activeJob.rows[0] ||
+                activeJob.rows[0].status !== 'processando' ||
+                activeJob.rows[0].worker_token !== context.workerToken) {
+              throw new Error('O job foi cancelado; as alterações do item foram revertidas.');
+            }
           }
           const completion = await client.query(
             `UPDATE processing_job_items
@@ -409,14 +397,6 @@ async function processOneItem(job, handlerInfo, item) {
             throw new Error('Não foi possível concluir o item reservado.');
           }
           // The handler's database changes and the completed state commit or roll back together.
-          await appendAttemptHistory(job.id, {
-            item_id: item.id,
-            item_index: item.item_index,
-            attempt,
-            status: 'concluido',
-            at: new Date().toISOString()
-          }, client);
-          await updateJobProgress(job.id, client, context.workerToken);
           await client.query('COMMIT');
           transactionOpen = false;
           return handlerResult;
@@ -476,6 +456,7 @@ async function processOneItem(job, handlerInfo, item) {
         }
       }
     );
+    processed = true;
   } catch (error) {
     const message = error && error.externalOutcomeUnknown
       ? `Resultado da chamada externa incerto; item não reenviado automaticamente. ${mensagemErro(error)}`
@@ -502,7 +483,7 @@ async function processOneItem(job, handlerInfo, item) {
       });
     }
   }
-  await updateJobProgress(job.id, pool, context.workerToken);
+  if (!processed) await updateJobProgress(job.id, pool, context.workerToken);
 }
 
 async function processPendingItems(job, handlerInfo) {
@@ -679,8 +660,10 @@ async function recoverInterruptedJobs() {
     const interruptedJobs = await client.query(
       `SELECT id FROM processing_jobs
        WHERE status = 'processando'
-         AND COALESCE(worker_heartbeat_at, started_at) <
-           NOW() - ($1::INTEGER * INTERVAL '1 second')
+         AND (
+           worker_heartbeat_at IS NULL
+           OR worker_heartbeat_at < NOW() - ($1::INTEGER * INTERVAL '1 second')
+         )
        ORDER BY created_at
        FOR UPDATE SKIP LOCKED`,
       [WORKER_HEARTBEAT_TIMEOUT_SECONDS]
