@@ -164,6 +164,31 @@ async function initializeAutomationDatabase(databasePool = getPool()) {
     END;
     $$
   `);
+  await databasePool.query(`
+    DO $$
+    BEGIN
+      IF to_regclass('processing_jobs') IS NOT NULL THEN
+        ALTER TABLE processing_jobs
+          ADD COLUMN IF NOT EXISTS worker_heartbeat_at TIMESTAMPTZ;
+        ALTER TABLE processing_jobs
+          ADD COLUMN IF NOT EXISTS worker_token UUID;
+      END IF;
+      IF to_regclass('processing_job_items') IS NOT NULL AND NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conrelid = to_regclass('processing_job_items')
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) LIKE '%external_sent%'
+      ) THEN
+        ALTER TABLE processing_job_items
+          DROP CONSTRAINT IF EXISTS processing_job_items_status_check;
+        ALTER TABLE processing_job_items
+          ADD CONSTRAINT processing_job_items_status_check
+          CHECK (status IN ('pendente', 'processando', 'external_sent', 'concluido', 'falhou'));
+      END IF;
+    END;
+    $$
+  `);
 }
 
 async function seedAdmin() {

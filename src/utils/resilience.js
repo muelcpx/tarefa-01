@@ -41,6 +41,7 @@ function retryAfterValue(error) {
 }
 
 function isRecoverable(error) {
+  if (error && error.externalOutcomeUnknown === true) return false;
   const status = errorStatus(error);
   if (status === 429 || (status >= 500 && status <= 599)) return true;
 

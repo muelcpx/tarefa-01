@@ -20,6 +20,9 @@ const JOB_STATUSES = [
 const DEFAULT_CONCURRENCY = 5;
 const MAX_CONCURRENCY = 20;
 let recoveryFinished = false;
+let recoveryTimer = null;
+const RECOVERY_INTERVAL_MS = 30000;
+const WORKER_HEARTBEAT_TIMEOUT_SECONDS = 60;
 
 function idValido(id) {
   return Number.isInteger(Number(id)) && Number(id) > 0;
@@ -121,7 +124,9 @@ async function createJob(userId, type, items, payload = {}, options = {}) {
         (user_id, type, status, total_items, processed_items, success_items,
          failed_items, progress, payload, finished_at)
        VALUES ($1, $2, $3, $4, 0, 0, 0, $5, $6::jsonb, $7)
-       RETURNING *`,
+       RETURNING id, user_id, type, status, total_items, processed_items,
+                 success_items, failed_items, progress, execution_time_ms,
+                 payload, attempt_history, created_at, started_at, finished_at`,
       [
         Number(userId),
         type,
@@ -153,6 +158,7 @@ async function createJob(userId, type, items, payload = {}, options = {}) {
       );
     }
 
+    await updateJobProgress(job.id, client);
     await client.query('COMMIT');
   } catch (error) {
     await client.query('ROLLBACK');
@@ -168,8 +174,8 @@ async function createJob(userId, type, items, payload = {}, options = {}) {
   return { job, status: 202 };
 }
 
-async function appendAttemptHistory(jobId, event) {
-  await pool.query(
+async function appendAttemptHistory(jobId, event, database = pool) {
+  await database.query(
     `UPDATE processing_jobs
      SET attempt_history = COALESCE(attempt_history, '[]'::jsonb) || $2::jsonb
      WHERE id = $1`,
@@ -177,29 +183,35 @@ async function appendAttemptHistory(jobId, event) {
   );
 }
 
-async function claimNextItem(jobId) {
+async function claimNextItem(jobId, workerToken) {
   const result = await pool.query(
-    `UPDATE processing_job_items
-     SET status = 'processando', attempts = attempts + 1, updated_at = NOW()
-     WHERE id = (
+    `WITH active_job AS (
+       SELECT id FROM processing_jobs
+       WHERE id = $1 AND status = 'processando' AND worker_token = $2
+       FOR SHARE
+     ),
+     candidate AS (
        SELECT item.id
        FROM processing_job_items AS item
-       JOIN processing_jobs AS job ON job.id = item.job_id
+       JOIN active_job AS job ON job.id = item.job_id
        WHERE item.job_id = $1
          AND item.status = 'pendente'
-         AND job.status = 'processando'
        ORDER BY item.item_index
-       FOR UPDATE OF item SKIP LOCKED
        LIMIT 1
+       FOR UPDATE OF item SKIP LOCKED
      )
-     RETURNING *`,
-    [jobId]
+     UPDATE processing_job_items AS item
+     SET status = 'processando', attempts = attempts + 1, updated_at = NOW()
+     FROM candidate
+     WHERE item.id = candidate.id
+     RETURNING item.*`,
+    [jobId, workerToken]
   );
   return result.rows[0] || null;
 }
 
-async function updateJobProgress(jobId) {
-  await pool.query(
+async function updateJobProgress(jobId, database = pool, workerToken = null) {
+  await database.query(
     `WITH counts AS (
        SELECT
          COUNT(*) FILTER (WHERE status = 'concluido')::INTEGER AS successes,
@@ -211,6 +223,7 @@ async function updateJobProgress(jobId) {
      UPDATE processing_jobs AS job
      SET success_items = counts.successes,
          failed_items = counts.failures,
+         total_items = counts.total,
          processed_items = counts.successes + counts.failures,
          progress = CASE
            WHEN counts.total = 0 THEN 100
@@ -219,56 +232,215 @@ async function updateJobProgress(jobId) {
          execution_time_ms = CASE
            WHEN job.started_at IS NULL THEN 0
            ELSE GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (NOW() - job.started_at)) * 1000))::INTEGER
+         END,
+         worker_heartbeat_at = CASE
+           WHEN job.status = 'processando'
+             AND ($2::UUID IS NULL OR job.worker_token = $2::UUID) THEN NOW()
+           ELSE NULL
          END
      FROM counts
-     WHERE job.id = $1 AND job.status = 'processando'`,
-    [jobId]
+     WHERE job.id = $1
+       AND ($2::UUID IS NULL OR job.worker_token = $2::UUID)`,
+    [jobId, workerToken]
   );
 }
 
 async function processOneItem(job, handlerInfo, item) {
+  const controller = jobAbortControllers.get(String(job.id));
   const context = {
     jobId: job.id,
     userId: job.user_id,
+    workerToken: job.worker_token,
     itemId: item.id,
     itemIndex: item.item_index,
     idempotencyKey: item.idempotency_key,
-    signal: jobAbortControllers.get(String(job.id)).signal
+    signal: controller && controller.signal
   };
-  let completedAttempt = item.attempts;
 
   try {
-    const result = await executeWithRetry(
-      ({ attempt }) => {
-        completedAttempt = attempt;
-        if (context.signal.aborted) {
-          throw context.signal.reason || new Error('O job foi cancelado.');
-        }
-        return pool.query(
-          'SELECT status FROM processing_jobs WHERE id = $1',
-          [job.id]
-        ).then((jobStatus) => {
-          if (!jobStatus.rows[0] || jobStatus.rows[0].status !== 'processando') {
-            throw new Error('O job foi cancelado; o item não será executado.');
+    await executeWithRetry(
+      async ({ attempt }) => {
+        const client = await pool.connect();
+        let transactionOpen = false;
+        let releaseError;
+        const externalState = { sent: false, idempotent: false };
+        try {
+          await client.query('BEGIN');
+          transactionOpen = true;
+
+          const jobStatus = await client.query(
+            'SELECT status, worker_token FROM processing_jobs WHERE id = $1 FOR SHARE',
+            [job.id]
+          );
+          if (!jobStatus.rows[0] ||
+              jobStatus.rows[0].status !== 'processando' ||
+              jobStatus.rows[0].worker_token !== context.workerToken) {
+            throw new Error('O job foi recuperado ou cancelado; o item não será executado.');
           }
-          return handlerInfo.handler(item.item_data, { ...context, attempt });
-        });
+
+          const itemState = await client.query(
+            'SELECT status FROM processing_job_items WHERE id = $1 FOR UPDATE',
+            [item.id]
+          );
+          const currentItemStatus = itemState.rows[0] && itemState.rows[0].status;
+          if (currentItemStatus === 'concluido' || currentItemStatus === 'falhou') {
+            await client.query('COMMIT');
+            transactionOpen = false;
+            return { alreadySettled: true };
+          }
+          if (!['processando', 'external_sent'].includes(currentItemStatus)) {
+            throw new Error('O item não está reservado para processamento.');
+          }
+
+          if (context.signal && context.signal.aborted) {
+            throw context.signal.reason || new Error('O job foi cancelado.');
+          }
+
+          const attemptContext = {
+            ...context,
+            attempt,
+            client,
+            markExternalSent: async ({ idempotencySupported = false } = {}) => {
+              if (typeof idempotencySupported !== 'boolean') {
+                throw new TypeError('idempotencySupported deve ser um valor booleano.');
+              }
+              const activeJob = await client.query(
+                'SELECT status, worker_token FROM processing_jobs WHERE id = $1 FOR SHARE',
+                [job.id]
+              );
+              if (!activeJob.rows[0] ||
+                  activeJob.rows[0].status !== 'processando' ||
+                  activeJob.rows[0].worker_token !== context.workerToken) {
+                throw new Error('O job foi cancelado antes da chamada externa.');
+              }
+              const transition = await client.query(
+                `UPDATE processing_job_items
+                 SET status = 'external_sent', updated_at = NOW()
+                 WHERE id = $1 AND status IN ('processando', 'external_sent')
+                 RETURNING id`,
+                [item.id]
+              );
+              if (!transition.rows[0]) {
+                throw new Error('Não foi possível registrar o início da chamada externa.');
+              }
+
+              await appendAttemptHistory(job.id, {
+                item_id: item.id,
+                item_index: item.item_index,
+                attempt,
+                status: 'external_sent',
+                idempotency_supported: idempotencySupported,
+                at: new Date().toISOString()
+              }, client);
+              await updateJobProgress(job.id, client, context.workerToken);
+              // Persist the uncertainty marker before the handler sends the external request.
+              await client.query('COMMIT');
+              transactionOpen = false;
+              const alreadySent = externalState.sent;
+              externalState.sent = true;
+              externalState.idempotent = alreadySent
+                ? externalState.idempotent && idempotencySupported
+                : idempotencySupported;
+
+              await client.query('BEGIN');
+              transactionOpen = true;
+              const afterCommitStatus = await client.query(
+                'SELECT status, worker_token FROM processing_jobs WHERE id = $1',
+                [job.id]
+              );
+              if (!afterCommitStatus.rows[0] ||
+                  afterCommitStatus.rows[0].status !== 'processando' ||
+                  afterCommitStatus.rows[0].worker_token !== context.workerToken) {
+                throw new Error('O job foi cancelado antes da chamada externa.');
+              }
+            }
+          };
+
+          const handlerResult = await handlerInfo.handler(item.item_data, attemptContext);
+          const status = Number(handlerResult && handlerResult.status);
+          if ((handlerResult && handlerResult.ok === false) ||
+              (Number.isInteger(status) && status >= 300)) {
+            const error = new Error(
+              `O handler retornou HTTP ${Number.isInteger(status) ? status : 'inválido'}.`
+            );
+            if (Number.isInteger(status)) error.status = status;
+            if (externalState.sent && !externalState.idempotent) {
+              error.externalOutcomeUnknown = true;
+            }
+            throw error;
+          }
+
+          const activeJob = await client.query(
+            'SELECT status, worker_token FROM processing_jobs WHERE id = $1 FOR SHARE',
+            [job.id]
+          );
+          if (!activeJob.rows[0] ||
+              activeJob.rows[0].status !== 'processando' ||
+              activeJob.rows[0].worker_token !== context.workerToken) {
+            throw new Error('O job foi cancelado; as alterações do item foram revertidas.');
+          }
+          const completion = await client.query(
+            `UPDATE processing_job_items
+             SET status = 'concluido', last_error = NULL, updated_at = NOW()
+             WHERE id = $1 AND status IN ('processando', 'external_sent')
+             RETURNING id`,
+            [item.id]
+          );
+          if (!completion.rows[0]) {
+            throw new Error('Não foi possível concluir o item reservado.');
+          }
+          // The handler's database changes and the completed state commit or roll back together.
+          await appendAttemptHistory(job.id, {
+            item_id: item.id,
+            item_index: item.item_index,
+            attempt,
+            status: 'concluido',
+            at: new Date().toISOString()
+          }, client);
+          await updateJobProgress(job.id, client, context.workerToken);
+          await client.query('COMMIT');
+          transactionOpen = false;
+          return handlerResult;
+        } catch (error) {
+          const failure = error instanceof Error ? error : new Error(String(error));
+          if (externalState.sent && !externalState.idempotent) {
+            failure.externalOutcomeUnknown = true;
+          }
+          if (transactionOpen) {
+            try {
+              await client.query('ROLLBACK');
+              transactionOpen = false;
+            } catch (rollbackError) {
+              releaseError = rollbackError;
+              failure.rollbackError = rollbackError.message;
+            }
+          }
+          throw failure;
+        } finally {
+          client.release(releaseError);
+        }
       },
       {
         ...handlerInfo.retry,
         onRetry: async (retryInfo) => {
           const jobStatus = await pool.query(
-            'SELECT status FROM processing_jobs WHERE id = $1',
+            'SELECT status, worker_token FROM processing_jobs WHERE id = $1',
             [job.id]
           );
-          if (!jobStatus.rows[0] || jobStatus.rows[0].status !== 'processando') {
+          if (!jobStatus.rows[0] ||
+              jobStatus.rows[0].status !== 'processando' ||
+              jobStatus.rows[0].worker_token !== context.workerToken) {
             throw new Error('O job foi cancelado; novas tentativas foram interrompidas.');
           }
           await pool.query(
             `UPDATE processing_job_items
              SET attempts = attempts + 1, updated_at = NOW()
-             WHERE id = $1 AND status = 'processando'`,
-            [item.id]
+             WHERE id = $1 AND status IN ('processando', 'external_sent')
+               AND EXISTS (
+                 SELECT 1 FROM processing_jobs
+                 WHERE id = $2 AND worker_token = $3
+               )`,
+            [item.id, job.id, context.workerToken]
           );
           await appendAttemptHistory(job.id, {
             item_id: item.id,
@@ -285,44 +457,33 @@ async function processOneItem(job, handlerInfo, item) {
         }
       }
     );
-    const status = Number(result && result.status);
-    if ((result && result.ok === false) || (Number.isInteger(status) && status >= 300)) {
-      const error = new Error(`O handler retornou HTTP ${Number.isInteger(status) ? status : 'inválido'}.`);
-      if (Number.isInteger(status)) error.status = status;
-      throw error;
-    }
-
-    await pool.query(
-      `UPDATE processing_job_items
-       SET status = 'concluido', last_error = NULL, updated_at = NOW()
-       WHERE id = $1 AND status = 'processando'`,
-      [item.id]
-    );
-    await appendAttemptHistory(job.id, {
-      item_id: item.id,
-      item_index: item.item_index,
-      attempt: completedAttempt,
-      status: 'concluido',
-      at: new Date().toISOString()
-    });
   } catch (error) {
-    const message = mensagemErro(error);
-    await pool.query(
-      `UPDATE processing_job_items
+    const message = error && error.externalOutcomeUnknown
+      ? `Resultado da chamada externa incerto; item não reenviado automaticamente. ${mensagemErro(error)}`
+      : mensagemErro(error);
+    const failed = await pool.query(
+      `UPDATE processing_job_items AS item
        SET status = 'falhou', last_error = $2, updated_at = NOW()
-       WHERE id = $1 AND status = 'processando'`,
-      [item.id, message]
+       WHERE item.id = $1 AND item.status IN ('processando', 'external_sent')
+         AND EXISTS (
+           SELECT 1 FROM processing_jobs AS job
+           WHERE job.id = item.job_id AND job.worker_token = $3::UUID
+         )
+       RETURNING id`,
+      [item.id, message, context.workerToken]
     );
-    await appendAttemptHistory(job.id, {
-      item_id: item.id,
-      item_index: item.item_index,
-      attempt: error && error.attempts ? error.attempts : item.attempts + 1,
-      status: 'falhou',
-      error: message,
-      at: new Date().toISOString()
-    });
+    if (failed.rows[0]) {
+      await appendAttemptHistory(job.id, {
+        item_id: item.id,
+        item_index: item.item_index,
+        attempt: error && error.attempts ? error.attempts : item.attempts + 1,
+        status: 'falhou',
+        error: message,
+        at: new Date().toISOString()
+      });
+    }
   }
-  await updateJobProgress(job.id);
+  await updateJobProgress(job.id, pool, context.workerToken);
 }
 
 async function processPendingItems(job, handlerInfo) {
@@ -330,7 +491,7 @@ async function processPendingItems(job, handlerInfo) {
     Array.from({ length: handlerInfo.concurrency }, (_, index) => index),
     async () => {
       while (true) {
-        const item = await claimNextItem(job.id);
+        const item = await claimNextItem(job.id, job.worker_token);
         if (!item) return;
         await processOneItem(job, handlerInfo, item);
       }
@@ -339,7 +500,7 @@ async function processPendingItems(job, handlerInfo) {
   );
 }
 
-async function finalizeJob(jobId) {
+async function finalizeJob(jobId, workerToken) {
   const result = await pool.query(
     `WITH counts AS (
        SELECT
@@ -347,6 +508,7 @@ async function finalizeJob(jobId) {
          COUNT(*) FILTER (WHERE status = 'falhou')::INTEGER AS failures,
          COUNT(*) FILTER (WHERE status = 'pendente')::INTEGER AS pending,
          COUNT(*) FILTER (WHERE status = 'processando')::INTEGER AS processing,
+         COUNT(*) FILTER (WHERE status = 'external_sent')::INTEGER AS external_sent,
          COUNT(*)::INTEGER AS total
        FROM processing_job_items
        WHERE job_id = $1
@@ -354,6 +516,7 @@ async function finalizeJob(jobId) {
      UPDATE processing_jobs AS job
      SET success_items = counts.successes,
          failed_items = counts.failures,
+         total_items = counts.total,
          processed_items = counts.successes + counts.failures,
          progress = CASE
            WHEN counts.total = 0 THEN 100
@@ -365,6 +528,8 @@ async function finalizeJob(jobId) {
            ELSE 'concluido_parcialmente'
          END,
          finished_at = NOW(),
+         worker_heartbeat_at = NULL,
+         worker_token = NULL,
          execution_time_ms = CASE
            WHEN job.started_at IS NULL THEN 0
            ELSE GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (NOW() - job.started_at)) * 1000))::INTEGER
@@ -372,10 +537,12 @@ async function finalizeJob(jobId) {
      FROM counts
      WHERE job.id = $1
        AND job.status = 'processando'
+       AND job.worker_token = $2::UUID
        AND counts.pending = 0
        AND counts.processing = 0
+       AND counts.external_sent = 0
      RETURNING job.*`,
-    [jobId]
+    [jobId, workerToken]
   );
   return result.rows[0] || null;
 }
@@ -383,18 +550,23 @@ async function finalizeJob(jobId) {
 async function processJob(jobId) {
   const existing = await pool.query(
     `SELECT type FROM processing_jobs
-     WHERE id = $1 AND status IN ('aguardando', 'processando')`,
+     WHERE id = $1 AND status = 'aguardando'`,
     [jobId]
   );
   const handlerInfo = existing.rows[0] && handlers.get(existing.rows[0].type);
   if (!handlerInfo) return;
 
+  const workerToken = randomUUID();
   const jobResult = await pool.query(
     `UPDATE processing_jobs
-     SET status = 'processando', started_at = COALESCE(started_at, NOW()), finished_at = NULL
-     WHERE id = $1 AND status IN ('aguardando', 'processando')
+     SET status = 'processando',
+         started_at = COALESCE(started_at, NOW()),
+         worker_heartbeat_at = NOW(),
+         worker_token = $2::UUID,
+         finished_at = NULL
+     WHERE id = $1 AND status = 'aguardando'
      RETURNING *`,
-    [jobId]
+    [jobId, workerToken]
   );
   const job = jobResult.rows[0];
   if (!job) return;
@@ -402,14 +574,18 @@ async function processJob(jobId) {
   const abortController = new AbortController();
   jobAbortControllers.set(String(job.id), abortController);
   const heartbeat = setInterval(() => {
-    updateJobProgress(job.id).catch((error) => {
+    updateJobProgress(job.id, pool, workerToken).catch((error) => {
       registrarFalha(error, `Erro ao atualizar o progresso do job ${job.id}:`);
     });
   }, 1000);
   if (typeof heartbeat.unref === 'function') heartbeat.unref();
   try {
     await processPendingItems(job, handlerInfo);
-    await finalizeJob(job.id);
+    await finalizeJob(job.id, workerToken);
+  } catch (error) {
+    const failure = error instanceof Error ? error : new Error(String(error));
+    failure.workerToken = workerToken;
+    throw failure;
   } finally {
     clearInterval(heartbeat);
     jobAbortControllers.delete(String(job.id));
@@ -417,51 +593,123 @@ async function processJob(jobId) {
 }
 
 async function markJobFatal(jobId, error) {
-  const message = mensagemErro(error);
-  await pool.query(
-    `UPDATE processing_job_items
-     SET status = 'falhou', last_error = $2, updated_at = NOW()
-     WHERE job_id = $1 AND status IN ('pendente', 'processando')`,
-    [jobId, message]
-  );
-  await pool.query(
-    `UPDATE processing_jobs
-     SET status = 'falhou',
-         failed_items = (SELECT COUNT(*)::INTEGER FROM processing_job_items WHERE job_id = $1 AND status = 'falhou'),
-         success_items = (SELECT COUNT(*)::INTEGER FROM processing_job_items WHERE job_id = $1 AND status = 'concluido'),
-         processed_items = (SELECT COUNT(*)::INTEGER FROM processing_job_items WHERE job_id = $1 AND status IN ('concluido', 'falhou')),
-         progress = CASE WHEN total_items = 0 THEN 100 ELSE FLOOR((
-           (SELECT COUNT(*)::NUMERIC FROM processing_job_items WHERE job_id = $1 AND status IN ('concluido', 'falhou')) /
-           total_items
-         ) * 100)::INTEGER END,
-         attempt_history = COALESCE(attempt_history, '[]'::jsonb) || $2::jsonb,
-         finished_at = NOW(),
-         execution_time_ms = CASE
-           WHEN started_at IS NULL THEN 0
-           ELSE GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (NOW() - started_at)) * 1000))::INTEGER
-         END
-     WHERE id = $1 AND status <> 'cancelado'`,
-    [jobId, JSON.stringify([{ status: 'falha_worker', error: message, at: new Date().toISOString() }])]
-  );
+  const message = error && error.externalOutcomeUnknown
+    ? `Resultado da chamada externa incerto; item não reenviado automaticamente. ${mensagemErro(error)}`
+    : mensagemErro(error);
+  const workerToken = error && error.workerToken;
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const activeJob = await client.query(
+      'SELECT status, worker_token FROM processing_jobs WHERE id = $1 FOR UPDATE',
+      [jobId]
+    );
+    if (!activeJob.rows[0] ||
+        activeJob.rows[0].status !== 'processando' ||
+    activeJob.rows[0].worker_token !== workerToken) {
+      await client.query('ROLLBACK');
+      return;
+    }
+    await client.query(
+      `UPDATE processing_job_items
+       SET status = 'falhou', last_error = $2, updated_at = NOW()
+       WHERE job_id = $1 AND status IN ('pendente', 'processando', 'external_sent')`,
+      [jobId, message]
+    );
+    await client.query(
+      `UPDATE processing_jobs
+       SET status = 'falhou',
+           failed_items = (SELECT COUNT(*)::INTEGER FROM processing_job_items WHERE job_id = $1 AND status = 'falhou'),
+           success_items = (SELECT COUNT(*)::INTEGER FROM processing_job_items WHERE job_id = $1 AND status = 'concluido'),
+           total_items = (SELECT COUNT(*)::INTEGER FROM processing_job_items WHERE job_id = $1),
+           processed_items = (SELECT COUNT(*)::INTEGER FROM processing_job_items WHERE job_id = $1 AND status IN ('concluido', 'falhou')),
+           progress = CASE WHEN (
+             SELECT COUNT(*)::INTEGER FROM processing_job_items WHERE job_id = $1
+           ) = 0 THEN 100 ELSE FLOOR((
+             (SELECT COUNT(*)::NUMERIC FROM processing_job_items WHERE job_id = $1 AND status IN ('concluido', 'falhou')) /
+             (SELECT COUNT(*)::NUMERIC FROM processing_job_items WHERE job_id = $1)
+           ) * 100)::INTEGER END,
+           attempt_history = COALESCE(attempt_history, '[]'::jsonb) || $2::jsonb,
+           finished_at = NOW(),
+           worker_heartbeat_at = NULL,
+           worker_token = NULL,
+           execution_time_ms = CASE
+             WHEN started_at IS NULL THEN 0
+             ELSE GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (NOW() - started_at)) * 1000))::INTEGER
+           END
+       WHERE id = $1 AND status = 'processando' AND worker_token = $3::UUID`,
+      [
+        jobId,
+        JSON.stringify([{ status: 'falha_worker', error: message, at: new Date().toISOString() }]),
+        workerToken
+      ]
+    );
+    await client.query('COMMIT');
+  } catch (updateError) {
+    await client.query('ROLLBACK');
+    throw updateError;
+  } finally {
+    client.release();
+  }
 }
 
 async function recoverInterruptedJobs() {
-  await pool.query(`
-    UPDATE processing_job_items AS item
-    SET status = 'pendente', updated_at = NOW()
-    FROM processing_jobs AS job
-    WHERE item.job_id = job.id
-      AND job.status IN ('processando', 'aguardando')
-      AND item.status = 'processando'
-  `);
-  await pool.query(
-    `UPDATE processing_jobs
-     SET status = 'aguardando',
-         finished_at = NULL,
-         attempt_history = COALESCE(attempt_history, '[]'::jsonb) ||
-           jsonb_build_array(jsonb_build_object('status', 'recuperado', 'at', NOW()))
-     WHERE status = 'processando'`
-  );
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const interruptedJobs = await client.query(
+      `SELECT id FROM processing_jobs
+       WHERE status = 'processando'
+         AND COALESCE(worker_heartbeat_at, started_at) <
+           NOW() - ($1::INTEGER * INTERVAL '1 second')
+       ORDER BY created_at
+       FOR UPDATE SKIP LOCKED`,
+      [WORKER_HEARTBEAT_TIMEOUT_SECONDS]
+    );
+    for (const job of interruptedJobs.rows) {
+      await client.query(
+        `UPDATE processing_job_items
+         SET status = 'pendente', updated_at = NOW()
+         WHERE job_id = $1 AND status = 'processando'`,
+        [job.id]
+      );
+      const uncertainExternalItems = await client.query(
+        `UPDATE processing_job_items
+         SET status = 'falhou',
+             last_error = 'Worker interrompido após iniciar uma chamada externa; o resultado é incerto e não foi reenviado automaticamente.',
+             updated_at = NOW()
+         WHERE job_id = $1 AND status = 'external_sent'
+         RETURNING id, item_index`,
+        [job.id]
+      );
+      for (const item of uncertainExternalItems.rows) {
+        await appendAttemptHistory(job.id, {
+          item_id: item.id,
+          item_index: item.item_index,
+          status: 'external_outcome_unknown',
+          at: new Date().toISOString()
+        }, client);
+      }
+      await client.query(
+        `UPDATE processing_jobs
+         SET status = 'aguardando',
+             finished_at = NULL,
+             worker_token = NULL,
+             attempt_history = COALESCE(attempt_history, '[]'::jsonb) ||
+               jsonb_build_array(jsonb_build_object('status', 'recuperado', 'at', NOW()))
+         WHERE id = $1 AND status = 'processando'`,
+        [job.id]
+      );
+      await updateJobProgress(job.id, client);
+    }
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+
   const result = await pool.query(
     `SELECT id, type FROM processing_jobs
      WHERE status = 'aguardando'
@@ -471,6 +719,14 @@ async function recoverInterruptedJobs() {
   result.rows.forEach((job) => {
     if (handlers.has(job.type)) scheduleJob(job.id);
   });
+  if (!recoveryTimer) {
+    recoveryTimer = setInterval(() => {
+      recoverInterruptedJobs().catch((error) => {
+        registrarFalha(error, 'Erro ao recuperar jobs interrompidos:');
+      });
+    }, RECOVERY_INTERVAL_MS);
+    if (typeof recoveryTimer.unref === 'function') recoveryTimer.unref();
+  }
   return result.rows.length;
 }
 
@@ -532,7 +788,10 @@ async function getJobDetails(id, userId, isAdmin = false) {
   const ownership = isAdmin ? '' : ' AND user_id = $2';
   if (!isAdmin) values.push(userId);
   const jobResult = await pool.query(
-    `SELECT * FROM processing_jobs WHERE id = $1${ownership}`,
+    `SELECT id, user_id, type, status, total_items, processed_items,
+            success_items, failed_items, progress, execution_time_ms,
+            payload, attempt_history, created_at, started_at, finished_at
+     FROM processing_jobs WHERE id = $1${ownership}`,
     values
   );
   const job = jobResult.rows[0];
@@ -551,35 +810,75 @@ async function getJobDetails(id, userId, isAdmin = false) {
 
 async function cancelJob(id, userId, isAdmin = false) {
   if (!idValido(id)) return erroService('Job não encontrado.', 404);
-  const values = [id];
-  let ownership = '';
-  if (!isAdmin) {
-    values.push(userId);
-    ownership = ` AND user_id = $${values.length}`;
-  }
-  const result = await pool.query(
-    `UPDATE processing_jobs
-     SET status = 'cancelado',
-         finished_at = NOW(),
-         execution_time_ms = CASE
-           WHEN started_at IS NULL THEN 0
-           ELSE GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (NOW() - started_at)) * 1000))::INTEGER
-         END,
-         attempt_history = COALESCE(attempt_history, '[]'::jsonb) || $${values.length + 1}::jsonb
-     WHERE id = $1${ownership}
-       AND status IN ('aguardando', 'processando')
-     RETURNING *`,
-    [...values, JSON.stringify([{ status: 'cancelado', at: new Date().toISOString() }])]
-  );
-  if (result.rows[0]) {
-    const abortController = jobAbortControllers.get(String(id));
-    if (abortController) abortController.abort(new Error('Job cancelado pelo usuário.'));
-    return { job: result.rows[0], status: 200 };
+  const client = await pool.connect();
+  let job;
+  try {
+    await client.query('BEGIN');
+    const values = [id];
+    let ownership = '';
+    if (!isAdmin) {
+      values.push(userId);
+      ownership = ` AND user_id = $${values.length}`;
+    }
+    const existing = await client.query(
+      `SELECT * FROM processing_jobs WHERE id = $1${ownership} FOR UPDATE`,
+      values
+    );
+    if (!existing.rows[0]) {
+      await client.query('ROLLBACK');
+      return erroService('Job não encontrado.', 404);
+    }
+    if (!['aguardando', 'processando'].includes(existing.rows[0].status)) {
+      await client.query('ROLLBACK');
+      return erroService(`O job não pode ser cancelado no status ${existing.rows[0].status}.`, 409);
+    }
+
+    await client.query(
+      `UPDATE processing_job_items
+       SET status = 'falhou',
+           last_error = CASE
+             WHEN status = 'external_sent' THEN
+               'Job cancelado após iniciar chamada externa; o resultado é incerto.'
+             ELSE 'Job cancelado antes de concluir o item.'
+           END,
+           updated_at = NOW()
+       WHERE job_id = $1 AND status IN ('processando', 'external_sent')`,
+      [id]
+    );
+    await client.query(
+      `UPDATE processing_jobs
+       SET status = 'cancelado',
+           finished_at = NOW(),
+           worker_heartbeat_at = NULL,
+           worker_token = NULL,
+           execution_time_ms = CASE
+             WHEN started_at IS NULL THEN 0
+             ELSE GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (NOW() - started_at)) * 1000))::INTEGER
+           END,
+           attempt_history = COALESCE(attempt_history, '[]'::jsonb) || $2::jsonb
+       WHERE id = $1`,
+      [id, JSON.stringify([{ status: 'cancelado', at: new Date().toISOString() }])]
+    );
+    await updateJobProgress(id, client);
+    const result = await client.query(
+      `SELECT id, user_id, type, status, total_items, processed_items,
+              success_items, failed_items, progress, execution_time_ms,
+              payload, attempt_history, created_at, started_at, finished_at
+       FROM processing_jobs WHERE id = $1`,
+      [id]
+    );
+    job = result.rows[0];
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
   }
 
-  const existing = await getJobDetails(id, userId, isAdmin);
-  if (existing.erro) return existing;
-  return erroService(`O job não pode ser cancelado no status ${existing.job.status}.`, 409);
+  const abortController = jobAbortControllers.get(String(id));
+  if (abortController) abortController.abort(new Error('Job cancelado pelo usuário.'));
+  return { job, status: 200 };
 }
 
 async function reprocessFailedItems(id, userId, isAdmin = false) {
@@ -612,7 +911,7 @@ async function reprocessFailedItems(id, userId, isAdmin = false) {
       `SELECT
          COUNT(*) FILTER (WHERE status = 'falhou')::INTEGER AS failures,
          COUNT(*) FILTER (WHERE status = 'concluido')::INTEGER AS successes,
-         COUNT(*) FILTER (WHERE status IN ('pendente', 'processando'))::INTEGER AS active
+         COUNT(*) FILTER (WHERE status IN ('pendente', 'processando', 'external_sent'))::INTEGER AS active
        FROM processing_job_items WHERE job_id = $1`,
       [job.id]
     );
@@ -637,21 +936,26 @@ async function reprocessFailedItems(id, userId, isAdmin = false) {
       itens: Number(counts.failures),
       at: new Date().toISOString()
     }]);
-    const updateResult = await client.query(
+    await client.query(
       `UPDATE processing_jobs
        SET status = 'aguardando',
-           processed_items = $2::INTEGER,
-           success_items = $2::INTEGER,
-           failed_items = 0,
-           progress = CASE WHEN total_items = 0 THEN 100
-             ELSE FLOOR(($2::INTEGER::NUMERIC / total_items) * 100)::INTEGER END,
            execution_time_ms = 0,
            started_at = NULL,
            finished_at = NULL,
-           attempt_history = COALESCE(attempt_history, '[]'::jsonb) || $3::jsonb
+           worker_heartbeat_at = NULL,
+           worker_token = NULL,
+           attempt_history = COALESCE(attempt_history, '[]'::jsonb) || $2::jsonb
        WHERE id = $1
-       RETURNING *`,
-      [job.id, Number(counts.successes), historyEvent]
+       RETURNING id`,
+      [job.id, historyEvent]
+    );
+    await updateJobProgress(job.id, client);
+    const updateResult = await client.query(
+      `SELECT id, user_id, type, status, total_items, processed_items,
+              success_items, failed_items, progress, execution_time_ms,
+              payload, attempt_history, created_at, started_at, finished_at
+       FROM processing_jobs WHERE id = $1`,
+      [job.id]
     );
     job = updateResult.rows[0];
     await client.query('COMMIT');

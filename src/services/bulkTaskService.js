@@ -1,7 +1,6 @@
 'use strict';
 
 const { getPool } = require('../config/database');
-const { criarTarefa, atualizarTarefa, deletarTarefa } = require('./tarefa.service');
 const { validateTarefa } = require('../validators');
 const { registerHandler } = require('./queueService');
 
@@ -58,18 +57,24 @@ function validateTask(task, { requirePriority = false } = {}) {
   return normalized;
 }
 
-function taskFailure(result, action) {
-  if (result && result.erro) {
-    throw new Error(`${action}: ${result.erro}`);
-  }
-  return result;
-}
-
 async function createOneTask(task, context, options = {}) {
   const normalized = validateTask(task, options);
-  const result = await criarTarefa(context.userId, normalized);
-  taskFailure(result, 'Não foi possível criar a tarefa');
-  return { taskId: result.tarefa.id };
+  const result = await context.client.query(
+    `INSERT INTO tarefas
+       (titulo, descricao, prazo, prioridade, categoria, status, usuario_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)
+     RETURNING id`,
+    [
+      normalized.titulo,
+      normalized.descricao === undefined ? null : normalized.descricao,
+      normalized.prazo === undefined ? null : normalized.prazo,
+      normalized.prioridade,
+      normalized.categoria === undefined ? null : normalized.categoria,
+      normalized.status,
+      context.userId
+    ]
+  );
+  return { taskId: result.rows[0].id };
 }
 
 async function createTaskHandler(task, context) {
@@ -77,9 +82,14 @@ async function createTaskHandler(task, context) {
 }
 
 async function deleteTaskHandler(item, context) {
-  const result = await deletarTarefa(item.taskId, context.userId);
-  taskFailure(result, `Não foi possível excluir a tarefa ${item.taskId}`);
-  return { taskId: Number(item.taskId) };
+  const result = await context.client.query(
+    'DELETE FROM tarefas WHERE id = $1 AND usuario_id = $2 RETURNING id',
+    [item.taskId, context.userId]
+  );
+  if (!result.rows[0]) {
+    throw new Error(`Não foi possível excluir a tarefa ${item.taskId}: tarefa não encontrada.`);
+  }
+  return { taskId: Number(result.rows[0].id) };
 }
 
 function normalizeUpdates(fields) {
@@ -96,9 +106,52 @@ function normalizeUpdates(fields) {
 
 async function updateTaskHandler(item, context) {
   const updates = normalizeUpdates(item.fields || {});
-  const result = await atualizarTarefa(item.taskId, context.userId, updates);
-  taskFailure(result, `Não foi possível atualizar a tarefa ${item.taskId}`);
-  return { taskId: Number(item.taskId) };
+  const columns = {
+    status: 'status',
+    prioridade: 'prioridade',
+    categoria: 'categoria',
+    prazo: 'prazo'
+  };
+  const assignments = [];
+  const values = [];
+  for (const [field, value] of Object.entries(updates)) {
+    if (field === 'status' && !ALLOWED_STATUSES.includes(value)) {
+      throw new Error('status inválido.');
+    }
+    if (field === 'prioridade' && !ALLOWED_PRIORITIES.includes(value)) {
+      throw new Error('prioridade inválida.');
+    }
+    if (field === 'categoria') {
+      if (value !== null && value !== '' && (typeof value !== 'string' || value.length > 100)) {
+        throw new Error('categoria deve ser um texto de até 100 caracteres.');
+      }
+      values.push(value || null);
+    } else if (field === 'prazo') {
+      if (value !== null && value !== '' && !validDate(value)) {
+        throw new Error('prazo deve ser uma data válida no formato YYYY-MM-DD.');
+      }
+      values.push(value || null);
+    } else {
+      values.push(value);
+    }
+    assignments.push(`${columns[field]} = $${values.length}`);
+  }
+
+  if (assignments.length === 0) {
+    throw new Error('Informe ao menos um campo válido para atualizar.');
+  }
+  values.push(item.taskId, context.userId);
+  const result = await context.client.query(
+    `UPDATE tarefas
+     SET ${assignments.join(', ')}
+     WHERE id = $${values.length - 1} AND usuario_id = $${values.length}
+     RETURNING id`,
+    values
+  );
+  if (!result.rows[0]) {
+    throw new Error(`Não foi possível atualizar a tarefa ${item.taskId}: tarefa não encontrada.`);
+  }
+  return { taskId: Number(result.rows[0].id) };
 }
 
 async function importCsvRowHandler(item, context) {
